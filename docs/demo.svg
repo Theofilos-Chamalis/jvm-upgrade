@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="852" height="323" viewBox="0 0 852 323" role="img" aria-label="jvm-upgrade listing outdated libraries with patch, minor and major versions">
+<rect width="852" height="323" rx="10" fill="#0d1117"/>
+<rect x=".5" y=".5" width="851" height="322" rx="9.5" fill="none" stroke="#30363d"/>
+<circle cx="24" cy="22" r="6" fill="#ff5f57"/><circle cx="44" cy="22" r="6" fill="#febc2e"/><circle cx="64" cy="22" r="6" fill="#28c840"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#e6edf3" xml:space="preserve">
+<text x="26.0" y="66" textLength="8.4" fill="#8b949e">$</text>
+<text x="42.9" y="66" textLength="126.4">npx jvm-upgrade</text>
+<text x="26.0" y="112" textLength="33.7" font-weight="700">Name</text>
+<text x="329.5" y="112" textLength="59.0" font-weight="700">Current</text>
+<text x="405.3" y="112" textLength="42.1" font-weight="700">Patch</text>
+<text x="472.8" y="112" textLength="42.1" font-weight="700">Minor</text>
+<text x="540.2" y="112" textLength="42.1" font-weight="700">Major</text>
+<text x="26.0" y="135" textLength="185.5">androidx.core:core-ktx</text>
+<text x="329.5" y="135" textLength="50.6">1.10.0</text>
+<text x="405.3" y="135" textLength="50.6" fill="#7ee787">1.10.1</text>
+<text x="472.8" y="135" textLength="50.6" fill="#e3b341" font-weight="700" text-decoration="underline">1.19.1</text>
+<text x="26.0" y="158" textLength="193.9">com.android.application</text>
+<text x="329.5" y="158" textLength="42.1">8.5.0</text>
+<text x="405.3" y="158" textLength="42.1" fill="#7ee787">8.5.2</text>
+<text x="472.8" y="158" textLength="50.6" fill="#e3b341">8.13.2</text>
+<text x="540.2" y="158" textLength="42.1" fill="#ff7b72" font-weight="700" text-decoration="underline">9.5.3</text>
+<text x="26.0" y="181" textLength="210.8">com.google.code.gson:gson</text>
+<text x="329.5" y="181" textLength="33.7">2.10</text>
+<text x="405.3" y="181" textLength="50.6" fill="#7ee787">2.10.1</text>
+<text x="472.8" y="181" textLength="50.6" fill="#e3b341" font-weight="700" text-decoration="underline">2.15.0</text>
+<text x="26.0" y="204" textLength="227.6">com.squareup.okhttp3:okhttp</text>
+<text x="329.5" y="204" textLength="42.1">4.9.0</text>
+<text x="405.3" y="204" textLength="42.1" fill="#7ee787">4.9.3</text>
+<text x="472.8" y="204" textLength="50.6" fill="#e3b341">4.12.1</text>
+<text x="540.2" y="204" textLength="42.1" fill="#ff7b72" font-weight="700" text-decoration="underline">5.5.1</text>
+<text x="26.0" y="227" textLength="92.7">junit:junit</text>
+<text x="329.5" y="227" textLength="33.7">4.12</text>
+<text x="472.8" y="227" textLength="50.6" fill="#e3b341" font-weight="700" text-decoration="underline">4.13.2</text>
+<text x="26.0" y="250" textLength="286.6">org.jetbrains.kotlin:kotlin-stdlib</text>
+<text x="329.5" y="250" textLength="42.1">1.9.0</text>
+<text x="405.3" y="250" textLength="50.6" fill="#7ee787">1.9.25</text>
+<text x="540.2" y="250" textLength="42.1" fill="#ff7b72" font-weight="700" text-decoration="underline">2.5.0</text>
+<text x="26.0" y="296" textLength="25.3" fill="#8b949e">Run</text>
+<text x="59.7" y="296" textLength="118.0" fill="#79c0ff">jvm-upgrade -u</text>
+<text x="186.2" y="296" textLength="438.4" fill="#8b949e">to apply the underlined versions (target: major), or</text>
+<text x="633.0" y="296" textLength="118.0" fill="#79c0ff">jvm-upgrade -i</text>
+<text x="759.4" y="296" textLength="67.4" fill="#8b949e">to pick.</text>
+</g>
+</svg>
