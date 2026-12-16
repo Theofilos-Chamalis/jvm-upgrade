@@ -10,15 +10,9 @@ Find outdated libraries in **Java, Kotlin and Android** projects, read their cha
 npx jvm-upgrade
 ```
 
-```
-Name                                   Current  Patch   Minor   Major
-androidx.core:core-ktx                 1.10.0   1.10.1  1.17.0
-com.android.application                8.5.0    8.5.2   8.13.0
-com.squareup.okhttp3:okhttp            4.9.0    4.9.3   4.12.0  5.1.0
-org.jetbrains.kotlin:kotlin-stdlib     1.9.0    1.9.25          2.2.20
+<img src="https://raw.githubusercontent.com/Theofilos-Chamalis/jvm-upgrade/main/docs/demo.svg" width="760" alt="Outdated libraries listed with their newest patch, minor and major versions">
 
-Run jvm-upgrade -u to apply the underlined versions (target: major), or jvm-upgrade -i to pick.
-```
+Underlined versions are the ones `jvm-upgrade -u` applies. Use `jvm-upgrade -i` to pick them yourself.
 
 ## Why
 
