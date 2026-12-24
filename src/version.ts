@@ -50,6 +50,23 @@ export function isPrerelease(v: string): boolean {
   return tokenize(v).some((t) => PRERELEASE.has(t));
 }
 
+/** Old releases such as commons-collections 20040616 were named by date, which sorts above every normal version. */
+function isDateVersion(v: string): boolean {
+  return /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)/.test(v);
+}
+
+/** The platform a version is built for: "jre" or "android" for Guava, "jre8" or "jre11" for mssql-jdbc. */
+function platformOf(v: string): string | undefined {
+  return /[.\-](android|(?:jre|jdk)\d*)(?=$|[.\-])/i.exec(v)?.[1]!.toLowerCase();
+}
+
+/** False when a version uses another scheme or targets another platform than the current one. */
+export function isSameLine(current: string, candidate: string): boolean {
+  if (isDateVersion(candidate) && !isDateVersion(current)) return false;
+  const platform = platformOf(current);
+  return platform === undefined || platform === platformOf(candidate);
+}
+
 export function upgradeLevel(from: string, to: string): Target | undefined {
   if (compareVersions(to, from) <= 0) return undefined;
   const f = tokenize(from);

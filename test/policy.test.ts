@@ -52,6 +52,20 @@ describe('selectCandidates', () => {
     expect(c.major).toBe('33.1.0-jre');
   });
 
+  it.each([
+    ['32.0.0-android', ['33.8.0-android', '33.8.0-jre'], '33.8.0-android'],
+    ['32.0.0-jre', ['33.8.0-android', '33.8.0-jre'], '33.8.0-jre'],
+    ['20.0', ['33.8.0-android', '33.8.0-jre'], '33.8.0-jre'],
+    ['12.2.0.jre8', ['13.6.3.jre8', '13.6.3.jre11', '14.1.0.jre8-preview'], '13.6.3.jre8'],
+    ['3.2.1', ['20040616'], undefined],
+    ['1.6.1', ['20040902.021138'], undefined],
+    ['20230227', ['20240303'], '20240303'],
+    ['2024.06.00', ['2024.09.01'], '2024.09.01'],
+  ])('stays on the version line of %s', async (current, versions, expected) => {
+    const c = await selectCandidates(current, versions, opts(), noDates);
+    expect(pick(c, 'major')).toBe(expected);
+  });
+
   it('handles androidx prereleases', async () => {
     const vs = ['1.5.0', '1.6.0-alpha01', '1.6.0-beta01', '1.6.0-rc01'];
     expect(await selectCandidates('1.5.0', vs, opts(), noDates)).toEqual({});

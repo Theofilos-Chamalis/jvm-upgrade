@@ -61,6 +61,15 @@ function loadGradle(http: Http): Promise<Map<string, string>> {
   return p;
 }
 
+/** The published SHA-256 of a Gradle distribution. */
+export async function fetchGradleChecksum(http: Http, version: string, distribution: 'bin' | 'all'): Promise<string> {
+  const url = `https://services.gradle.org/distributions/gradle-${version}-${distribution}.zip.sha256`;
+  const res = await http.get(url);
+  const checksum = res.body.trim();
+  if (res.status !== 200 || !/^[0-9a-f]{64}$/i.test(checksum)) throw new Error(`${url}: no checksum (HTTP ${res.status})`);
+  return checksum;
+}
+
 async function fetchGithubTags(http: Http, owner: string, repo: string): Promise<string[]> {
   const url = `https://api.github.com/repos/${owner}/${repo}/tags?per_page=100`;
   const res = await http.get(url);

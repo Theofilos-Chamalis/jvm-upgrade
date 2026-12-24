@@ -29,6 +29,7 @@ npm run build && node dist/cli.js /path/to/project
 | `src/changelog.ts` | Finds release notes (GitHub releases, CHANGELOG files) |
 | `src/rows.ts` | Joins scan results and versions into rows |
 | `src/tui.ts` | Interactive picker |
+| `src/plan.ts` | Turns the chosen upgrades into file edits |
 | `src/apply.ts` | Safe, atomic in-place edits of version literals |
 | `src/main.ts` | Command line flags and the main flow |
 

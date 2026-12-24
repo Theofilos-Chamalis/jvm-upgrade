@@ -310,4 +310,108 @@ describe('gradle regressions', () => {
     });
     expect(result.dependencies.map((d) => d.artifact)).toEqual(['real']);
   });
+
+  it('reads the wrapper checksum', async () => {
+    const sum = 'a'.repeat(64);
+    const file = 'gradle/wrapper/gradle-wrapper.properties';
+    const url = 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip\n';
+    const pinned = await scanTree({ 'settings.gradle': '', [file]: `distributionSha256Sum=${sum}\n${url}` });
+    const { checksum } = find(pinned, 'org.gradle', 'gradle');
+    expect(checksum).toMatchObject({ value: sum, distribution: 'all' });
+    expect(readFileSync(checksum!.location.file, 'utf8').slice(checksum!.location.start, checksum!.location.end)).toBe(sum);
+    const commented = await scanTree({ 'settings.gradle': '', [file]: `#distributionSha256Sum=${sum}\n${url}` });
+    expect(find(commented, 'org.gradle', 'gradle').checksum).toBeUndefined();
+  });
+});
+
+describe('gradle build logic', () => {
+  it('reads buildSrc constants and the dependencies built from them', async () => {
+    const result = await scanTree({
+      'settings.gradle.kts': 'dependencyResolutionManagement { repositories { google() } }',
+      'buildSrc/build.gradle.kts': 'repositories { mavenCentral() }\nplugins { `kotlin-dsl` }',
+      'buildSrc/src/main/kotlin/org/build/Deps.kt': [
+        'object Versions {',
+        '  const val okhttp = "4.9.0"',
+        '  object Compose { const val ui = "1.6.8" }',
+        '}',
+        'class Legacy { companion object { const val gson = "2.10" } }',
+        'object Deps {',
+        '  private const val room = "2.6.1"',
+        '  const val okhttp = "com.squareup.okhttp3:okhttp:${Versions.okhttp}"',
+        '  const val roomRuntime = "androidx.room:room-runtime:$room"',
+        '  const val junit = "junit:junit:4.12"',
+        '}',
+      ].join('\n'),
+      'buildSrc/src/test/kotlin/Fake.kt': 'val x = "com.example:fake:1.0"',
+      'app/build.gradle.kts': [
+        'dependencies {',
+        '  implementation(Deps.okhttp)',
+        '  implementation("androidx.compose.ui:ui:${Versions.Compose.ui}")',
+        '  implementation("com.google.code.gson:gson:${Legacy.gson}")',
+        '}',
+      ].join('\n'),
+    });
+    expectLocationsMatch(result);
+    expect(result.warnings).toEqual([]);
+    expect(find(result, 'com.squareup.okhttp3', 'okhttp')).toMatchObject({ version: '4.9.0', repositories: [GOOGLE] });
+    expect(find(result, 'androidx.compose.ui', 'ui').version).toBe('1.6.8');
+    expect(find(result, 'com.google.code.gson', 'gson').version).toBe('2.10');
+    expect(find(result, 'androidx.room', 'room-runtime').version).toBe('2.6.1');
+    expect(find(result, 'junit', 'junit').version).toBe('4.12');
+    expect(result.dependencies.some((d) => d.artifact === 'fake')).toBe(false);
+  });
+
+  it('reads Java constants', async () => {
+    const result = await scanTree({
+      'build.gradle': 'dependencies { implementation "com.example:lib:${Versions.LIB}" }',
+      'buildSrc/src/main/java/Versions.java': 'public final class Versions {\n  public static final String LIB = "1.2.3";\n}',
+    });
+    expectLocationsMatch(result);
+    expect(find(result, 'com.example', 'lib').version).toBe('1.2.3');
+  });
+
+  it('reads convention plugins and constants of included builds only', async () => {
+    const result = await scanTree({
+      'settings.gradle.kts': 'pluginManagement { includeBuild("build-logic") }',
+      'build-logic/settings.gradle.kts': '',
+      'build-logic/convention/build.gradle.kts': 'plugins { `kotlin-dsl` }',
+      'build-logic/convention/src/main/kotlin/app.gradle.kts': 'dependencies { implementation("com.example:convention:1.0.0") }',
+      'build-logic/convention/src/main/kotlin/Versions.kt': 'object Versions { const val lib = "1.0.0" }',
+      'sample/settings.gradle.kts': '',
+      'sample/buildSrc/src/main/kotlin/Versions.kt': 'object Versions { const val lib = "9.9.9" }',
+      'sample/build.gradle.kts': 'dependencies { implementation("com.example:sample:${Versions.lib}") }',
+      'lib/build.gradle.kts': '// not a kotlin-dsl module\ndependencies { implementation("com.example:lib:${Versions.lib}") }',
+      'lib/src/main/kotlin/Main.kt': 'val x = "com.example:app-source:1.0"',
+    });
+    expectLocationsMatch(result);
+    expect(find(result, 'com.example', 'convention').version).toBe('1.0.0');
+    expect(find(result, 'com.example', 'lib').version).toBe('1.0.0');
+    expect(find(result, 'com.example', 'sample').version).toBe('9.9.9');
+    expect(result.dependencies).toHaveLength(3);
+  });
+
+  it('reads applied scripts and shares their variables', async () => {
+    const result = await scanTree({
+      'build.gradle': "apply from: 'gradle/versions.gradle'\next.own = '3.0'",
+      'aaa.gradle': "dependencies { implementation 'com.example:root-script:1.0' }",
+      'gradle/versions.gradle': "ext { retrofit = '2.9.0'\n own = '0.1' }",
+      'gradle/deps.gradle': 'dependencies { implementation "com.squareup.retrofit2:retrofit:$retrofit" }',
+      'app/build.gradle': 'dependencies { implementation "com.example:own:$own" }',
+    });
+    expectLocationsMatch(result);
+    expect(find(result, 'com.squareup.retrofit2', 'retrofit').version).toBe('2.9.0');
+    expect(find(result, 'com.example', 'root-script').version).toBe('1.0');
+    expect(find(result, 'com.example', 'own').version).toBe('3.0');
+  });
+
+  it('does not guess between scripts that define different values', async () => {
+    const result = await scanTree({
+      'build.gradle': '',
+      'gradle/a.gradle': "ext.lib = '1.0'",
+      'gradle/b.gradle': "ext.lib = '2.0'",
+      'app/build.gradle': 'dependencies { implementation "com.example:lib:$lib" }',
+    });
+    expect(result.dependencies).toEqual([]);
+    expect(result.warnings).toHaveLength(1);
+  });
 });

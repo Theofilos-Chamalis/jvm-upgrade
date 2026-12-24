@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0]
+
+### Added
+- Dependencies and version constants in `buildSrc` and included build logic (`Versions.okhttp` in Kotlin, Java or Groovy sources).
+- Dependencies in convention plugins and in script plugins such as `gradle/deps.gradle`.
+
+### Changed
+- `--error-on-outdated` exits with code 4 when nothing is outdated but some dependencies could not be checked. It used to exit with 0.
+
+### Fixed
+- Guava `-android` was upgraded to `-jre`, and mssql-jdbc `.jre8` to `.jre11`. The platform now stays the same.
+- Old releases named by date were seen as the newest version, for example commons-collections `20040616` and dom4j `20040902.021138`.
+- Upgrading the Gradle wrapper left the old `distributionSha256Sum`, which broke the next download.
+- A failing repository made up-to-date dependencies count as failed, even when another repository had them.
+- Editing a file that is not UTF-8 damaged its special characters. Such files are now refused and nothing is written.
+
 ## [0.3.1]
 
 This is the first npm release with the 0.3.0 changes (0.3.0 was never published to npm):

@@ -1,29 +1,29 @@
-import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Dependency, DependencyKind, Location, ScanResult } from '../types.js';
+import {
+  findBlocks,
+  locOf,
+  matchClose,
+  matchesIn,
+  readSource,
+  stripCode,
+  VAR_DECL_RE,
+  within,
+  type Source,
+  type Span,
+  type Value,
+  type Vars,
+} from './code.js';
+import { collectConstants, constantsFrom } from './constants.js';
 import { dedupeRepos, GOOGLE, GRADLE_PLUGIN_PORTAL, MAVEN_CENTRAL, NAMED_REPOS } from './repos.js';
 
 export interface GradleBuild {
   root: string;
   settings?: string;
+  /** Build scripts, including script plugins such as gradle/deps.gradle. */
   buildFiles: string[];
-}
-
-interface Source {
-  file: string;
-  code: string;
-}
-
-export interface Value {
-  value: string;
-  loc?: Location;
-}
-
-type Vars = Map<string, Value>;
-
-interface Span {
-  start: number;
-  end: number;
+  /** Kotlin, Java and Groovy sources of build logic whose dependencies this build declares. */
+  sourceFiles: string[];
 }
 
 interface Scope {
@@ -32,7 +32,8 @@ interface Scope {
 }
 
 interface Context {
-  scope: Scope;
+  /** What a reference at the given offset can see. */
+  scopeAt: (pos: number) => Scope;
   repositories: string[];
   warnings: string[];
   out: Dependency[];
@@ -50,11 +51,12 @@ const REPO_RE =
   /\b(mavenCentral|google|gradlePluginPortal|jcenter|mavenLocal)\s*[({]|\bmaven\s*\(\s*(?:url\s*=\s*)?(?:uri\s*\(\s*)?["']([^"'$]+)["']|\b(?:url|setUrl)\s*(?:=\s*)?\(?\s*(?:uri\s*\(\s*)?["']([^"'$]+)["']/g;
 const CATALOG_RE =
   /(?:create\s*\(\s*["'](\w+)["']\s*\)|(\w+))\s*\{[^{}]*?\bfrom\s*\(\s*files\s*\(\s*["']([^"']+)["']/g;
+const INCLUDE_BUILD_RE = /\bincludeBuild\s*\(?\s*["']([^"']+)["']/g;
 const VAR_RES = [
   /\b(?:ext|extra)\.(\w+)\s*=\s*(["'])([^"'$\n]*)\2/dg,
   /\b(?:ext|extra)\.set\s*\(\s*["'](\w+)["']\s*,\s*(["'])([^"'$\n]*)\2/dg,
   /\bextra\s*\[\s*["'](\w+)["']\s*\]\s*=\s*(["'])([^"'$\n]*)\2/dg,
-  /\b(?:val|var|def|String)\s+(\w+)\s*(?::\s*String\s*)?(?:=|by\s+extra\s*\()\s*(["'])([^"'$\n]*)\2/dg,
+  VAR_DECL_RE,
 ];
 const EXT_BLOCK_RES = [
   /(?<![\w.])(\w+)\s*=\s*(["'])([^"'$\n]*)\2/dg,
@@ -63,45 +65,13 @@ const EXT_BLOCK_RES = [
 const MAP_VAR_RE = /(?<![\w.])(?:ext\.)?(\w+)\s*=\s*\[/g;
 const MAP_ENTRY_RE = /(?<![\w.])(\w+)\s*:\s*(["'])([^"'$\n]*)\2/dg;
 const PROPERTY_RE = /^[ \t]*([\w.\-]+)[ \t]*[=:][ \t]*(.*?)[ \t]*\r?$/dgm;
-const WRAPPER_RE = /distributionUrl\s*[=:].*?gradle-([\w.\-]+?)-(?:bin|all)\.zip/d;
+const WRAPPER_RE = /distributionUrl\s*[=:].*?gradle-([\w.\-]+?)-(bin|all)\.zip/d;
+const WRAPPER_CHECKSUM_RE = /^[ \t]*distributionSha256Sum[ \t]*[=:][ \t]*(\w+)/dm;
+
+export const BUILD_FILES: ReadonlySet<string> = new Set(['build.gradle', 'build.gradle.kts']);
 
 export function isDynamic(version: string): boolean {
   return version === '' || /[+\[\]()*,]|^latest\./.test(version);
-}
-
-export function stripCode(src: string): string {
-  const out = src.split('');
-  const blank = (from: number, to: number) => {
-    for (let k = from; k < to; k++) if (src[k] !== '\n') out[k] = ' ';
-  };
-  let i = 0;
-  while (i < src.length) {
-    if (src.startsWith('//', i)) {
-      const end = src.indexOf('\n', i);
-      blank(i, (i = end < 0 ? src.length : end));
-    } else if (src.startsWith('/*', i)) {
-      const close = src.indexOf('*/', i + 2);
-      blank(i, (i = close < 0 ? src.length : close + 2));
-    } else if (src[i] === '"' || src[i] === "'") {
-      i = skipString(src, i);
-    } else {
-      i++;
-    }
-  }
-  return out.join('');
-}
-
-function skipString(src: string, i: number): number {
-  const quote = src[i]!;
-  const delim = src.startsWith(quote.repeat(3), i) ? quote.repeat(3) : quote;
-  let j = i + delim.length;
-  while (j < src.length) {
-    if (src[j] === '\\') j += 2;
-    else if (src.startsWith(delim, j)) return j + delim.length;
-    else if (delim.length === 1 && src[j] === '\n') return j;
-    else j++;
-  }
-  return j;
 }
 
 export function stripToml(src: string): string {
@@ -123,46 +93,6 @@ export function stripToml(src: string): string {
 
 export function stripProperties(src: string): string {
   return src.replace(/^[ \t]*[#!].*$/gm, (line) => ' '.repeat(line.length));
-}
-
-async function readSource(file: string, strip: (s: string) => string): Promise<Source | undefined> {
-  try {
-    return { file, code: strip(await readFile(file, 'utf8')) };
-  } catch {
-    return undefined;
-  }
-}
-
-function findBlocks(code: string, name: string): Span[] {
-  const re = new RegExp(`\\b${name}\\s*(?:\\([^()]*\\))?\\s*\\{`, 'g');
-  return [...code.matchAll(re)].map((m) => {
-    const open = m.index + m[0].length - 1;
-    return { start: open + 1, end: matchClose(code, open) };
-  });
-}
-
-function matchClose(code: string, open: number): number {
-  const opener = code[open];
-  const closer = opener === '[' ? ']' : '}';
-  let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if (code[i] === opener) depth++;
-    else if (code[i] === closer && --depth === 0) return i;
-  }
-  return code.length;
-}
-
-function within(pos: number, spans: Span[]): boolean {
-  return spans.some((s) => pos >= s.start && pos < s.end);
-}
-
-function matchesIn(code: string, re: RegExp, spans?: Span[]): RegExpExecArray[] {
-  return [...code.matchAll(re)].filter((m) => !spans || within(m.index, spans));
-}
-
-function locOf(src: Source, m: RegExpExecArray, group: number): Location {
-  const [start, end] = m.indices![group]!;
-  return { file: src.file, start, end };
 }
 
 function reposIn(code: string, spans: Span[]): string[] {
@@ -201,6 +131,18 @@ function collectVars(src: Source): Vars {
     }
   }
   return vars;
+}
+
+/** Merges variables of files that do not shadow each other. Names with conflicting values are dropped, not guessed. */
+function mergeVars(all: Vars[]): Vars {
+  const merged: Vars = new Map();
+  const conflicts = new Set<string>();
+  for (const [name, value] of all.flatMap((vars) => [...vars])) {
+    if ((merged.get(name)?.value ?? value.value) !== value.value) conflicts.add(name);
+    merged.set(name, value);
+  }
+  for (const name of conflicts) merged.delete(name);
+  return merged;
 }
 
 function propertyVars(src: Source | undefined): Vars {
@@ -269,9 +211,10 @@ function addResolved(
   group: string,
   artifact: string,
   raw: string,
+  pos: number,
   loc?: Location,
 ): void {
-  const version = resolveVersion(raw, loc, ctx.scope);
+  const version = resolveVersion(raw, loc, ctx.scopeAt(pos));
   if (!version) {
     ctx.warnings.push(`${src.file}: cannot resolve version "${raw}" of ${group}:${artifact}`);
     return;
@@ -289,13 +232,13 @@ function addLiteralOrRef(
   m: RegExpExecArray,
   literal: number,
 ): void {
-  if (m[literal] !== undefined) addResolved(ctx, src, kind, group, artifact, m[literal], locOf(src, m, literal));
-  else addResolved(ctx, src, kind, group, artifact, `\${${m[literal + 1]}}`);
+  if (m[literal] !== undefined) addResolved(ctx, src, kind, group, artifact, m[literal], m.index, locOf(src, m, literal));
+  else addResolved(ctx, src, kind, group, artifact, `\${${m[literal + 1]}}`, m.index);
 }
 
 function libraryDeps(src: Source, ctx: Context): void {
   for (const m of src.code.matchAll(COORD_RE)) {
-    if (VERSIONISH_RE.test(m[4]!)) addResolved(ctx, src, 'library', m[2]!, m[3]!, m[4]!, locOf(src, m, 4));
+    if (VERSIONISH_RE.test(m[4]!)) addResolved(ctx, src, 'library', m[2]!, m[3]!, m[4]!, m.index, locOf(src, m, 4));
   }
   for (const m of src.code.matchAll(MAP_RE)) addLiteralOrRef(ctx, src, 'library', m[2]!, m[4]!, m, 6);
   const plugins = findBlocks(src.code, 'plugins');
@@ -485,15 +428,19 @@ async function wrapperDep(root: string): Promise<Dependency | undefined> {
   const src = await readSource(join(root, 'gradle', 'wrapper', 'gradle-wrapper.properties'), stripProperties);
   const m = src && WRAPPER_RE.exec(src.code);
   if (!src || !m) return undefined;
-  return makeDep('gradle', 'org.gradle', 'gradle', { value: m[1]!, loc: locOf(src, m, 1) }, src.file, []);
+  const dep = makeDep('gradle', 'org.gradle', 'gradle', { value: m[1]!, loc: locOf(src, m, 1) }, src.file, []);
+  const sum = WRAPPER_CHECKSUM_RE.exec(src.code);
+  if (sum) dep.checksum = { value: sum[1]!, location: locOf(src, sum, 1), distribution: m[2] as 'bin' | 'all' };
+  return dep;
 }
 
-export async function scanGradle(build: GradleBuild): Promise<ScanResult> {
+/** `builds` holds every build of the project by root, to find the ones this build includes. */
+export async function scanGradle(build: GradleBuild, builds: ReadonlyMap<string, GradleBuild>): Promise<ScanResult> {
   const warnings: string[] = [];
   const out: Dependency[] = [];
   const settings = build.settings ? await readSource(build.settings, stripCode) : undefined;
   const rootProps = propertyVars(await readSource(join(build.root, 'gradle.properties'), stripProperties));
-  const rootBuildFile = build.buildFiles.find((f) => dirname(f) === build.root);
+  const rootBuildFile = build.buildFiles.find((f) => dirname(f) === build.root && BUILD_FILES.has(basename(f)));
   const rootBuild = rootBuildFile ? await readSource(rootBuildFile, stripCode) : undefined;
   const rootVars = rootBuild ? collectVars(rootBuild) : new Map<string, Value>();
 
@@ -509,6 +456,14 @@ export async function scanGradle(build: GradleBuild): Promise<ScanResult> {
     ...resolutionRepos.filter((url) => url === GOOGLE || url === MAVEN_CENTRAL),
   ]);
 
+  const loadSources = async (files: string[]) =>
+    (await Promise.all(files.map((f) => readSource(f, stripCode)))).filter((s): s is Source => !!s);
+  const includedSourceFiles = [...(settings?.code.matchAll(INCLUDE_BUILD_RE) ?? [])].flatMap(
+    (m) => builds.get(resolve(build.root, m[1]!))?.sourceFiles ?? [],
+  );
+  const [sources, includedSources] = await Promise.all([loadSources(build.sourceFiles), loadSources(includedSourceFiles)]);
+  const constants = mergeVars([...sources, ...includedSources].map(collectConstants));
+
   const catalogs = new Map<string, Vars>();
   for (const decl of await catalogDeclarations(build.root, settings)) {
     const src = await readSource(decl.file, stripToml);
@@ -520,7 +475,7 @@ export async function scanGradle(build: GradleBuild): Promise<ScanResult> {
 
   if (settings) {
     const scope = { vars: [collectVars(settings), rootProps], catalogs };
-    pluginDeps(settings, { scope, repositories: pluginRepos, warnings, out });
+    pluginDeps(settings, { scopeAt: () => scope, repositories: pluginRepos, warnings, out });
   }
 
   const modules = await Promise.all(
@@ -530,14 +485,20 @@ export async function scanGradle(build: GradleBuild): Promise<ScanResult> {
         file === rootBuildFile ? rootBuild : readSource(file, stripCode),
         dir === build.root ? undefined : readSource(join(dir, 'gradle.properties'), stripProperties),
       ]);
-      return { src, moduleProps: propertyVars(props) };
+      return { file, src, vars: src ? collectVars(src) : new Map<string, Value>(), moduleProps: propertyVars(props) };
     }),
   );
-  for (const { src, moduleProps } of modules) {
+  // Script plugins share their ext variables with the scripts that apply them.
+  const sharedVars = mergeVars(modules.filter((m) => !BUILD_FILES.has(basename(m.file))).map((m) => m.vars));
+  for (const { src, vars, moduleProps } of modules) {
     if (!src) continue;
-    const scope = { vars: [collectVars(src), rootVars, moduleProps, rootProps], catalogs };
-    libraryDeps(src, { scope, repositories: libraryRepos(buildFileRepos(src)), warnings, out });
-    pluginDeps(src, { scope, repositories: pluginRepos, warnings, out });
+    const scope = { vars: [vars, rootVars, moduleProps, rootProps, sharedVars, constants], catalogs };
+    libraryDeps(src, { scopeAt: () => scope, repositories: libraryRepos(buildFileRepos(src)), warnings, out });
+    pluginDeps(src, { scopeAt: () => scope, repositories: pluginRepos, warnings, out });
+  }
+  for (const src of sources) {
+    const scopeAt = (pos: number) => ({ vars: constantsFrom(src, pos, constants), catalogs });
+    libraryDeps(src, { scopeAt, repositories: libraryRepos([]), warnings, out });
   }
 
   const wrapper = await wrapperDep(build.root);

@@ -93,8 +93,8 @@ Patterns match `group` (`com.google.*`) or `group:artifact` (`org.jetbrains:*`, 
 | `0` | Success |
 | `1` | Upgrades available (only with `--error-on-outdated`) |
 | `2` | Bad flag or config |
-| `3` | A build file could not be read |
-| `4` | Network or repository error |
+| `3` | A build file could not be read, or is not UTF-8 |
+| `4` | Network or repository error. With `--error-on-outdated`, also when some dependencies could not be checked |
 | `5` | A file changed while upgrading, so nothing was written |
 
 ## What it reads
@@ -102,10 +102,12 @@ Patterns match `group` (`com.google.*`) or `group:artifact` (`org.jetbrains:*`, 
 | File | What |
 |---|---|
 | `build.gradle`, `build.gradle.kts` | Dependencies, `plugins {}`, `buildscript` classpath, `ext` / `val` / `extra` variables, repositories |
+| Other `*.gradle`, `*.gradle.kts` | Script plugins (`apply from`) and convention plugins |
+| `buildSrc`, included build logic | Constants and dependencies in Kotlin, Java and Groovy sources, such as `Versions.okhttp` |
 | `settings.gradle(.kts)` | `pluginManagement`, `dependencyResolutionManagement`, extra version catalogs |
 | `gradle/libs.versions.toml` | `[versions]`, `[libraries]`, `[plugins]` |
 | `gradle.properties` | Version properties |
-| `gradle/wrapper/gradle-wrapper.properties` | The Gradle version itself |
+| `gradle/wrapper/gradle-wrapper.properties` | The Gradle version itself, and its `distributionSha256Sum` if set |
 | `pom.xml` | Dependencies, dependency management, plugins, extensions, parent, `<properties>`, repositories |
 
 When a version comes from a variable (a catalog `version.ref`, a property, `ext`), the upgrade lands where the variable is defined. All libraries that share it are upgraded together, to a version that exists for all of them.
@@ -116,9 +118,11 @@ Dynamic versions (`1.+`, `[1.0,2.0)`, `latest.release`) are shown but never rewr
 
 1. Never go down (unless `--allow-downgrade`).
 2. Stable stays stable. If you use a prerelease, newer prereleases are allowed too. `--pre` allows all prereleases.
-3. Cooldown drops versions that are too new.
-4. `--target` sets the highest jump.
-5. The highest remaining version wins, using Gradle's version ordering.
+3. Platform variants stay the same: `-android` never becomes `-jre`, and `.jre8` never becomes `.jre11`.
+4. Old releases named by date (`commons-collections` `20040616`) are not upgrades, unless you use one already.
+5. Cooldown drops versions that are too new.
+6. `--target` sets the highest jump.
+7. The highest remaining version wins, using Gradle's version ordering.
 
 ## Changelogs
 
