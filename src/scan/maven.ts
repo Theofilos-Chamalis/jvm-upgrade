@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { Dependency, DependencyKind, Location, ScanResult } from '../types.js';
-import { isDynamic, type Value } from './gradle.js';
+import type { Value } from './code.js';
+import { isDynamic } from './gradle.js';
 import { dedupeRepos, MAVEN_CENTRAL } from './repos.js';
 
 interface XmlNode {

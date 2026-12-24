@@ -11,6 +11,13 @@ export interface Location {
 
 export type DependencyKind = 'library' | 'plugin' | 'gradle';
 
+/** The distributionSha256Sum of a Gradle wrapper, which has to change together with its version. */
+export interface WrapperChecksum {
+  value: string;
+  location: Location;
+  distribution: 'bin' | 'all';
+}
+
 export interface Dependency {
   /** For plugins: the plugin id. For kind 'gradle': "org.gradle". */
   group: string;
@@ -25,6 +32,8 @@ export interface Dependency {
   location?: Location;
   /** Repository base URLs to query, in order, each ending with "/". */
   repositories: string[];
+  /** Only for kind 'gradle', when the wrapper pins a checksum. */
+  checksum?: WrapperChecksum;
 }
 
 export interface ScanResult {
