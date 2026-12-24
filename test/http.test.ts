@@ -138,6 +138,36 @@ describe('createHttp', () => {
     expect(methods).toEqual(['HEAD', 'GET']);
   });
 
+  it('refreshes a redirect after its target fails', async () => {
+    let redirects = 0;
+    const url = await start((req, res) => {
+      if (req.url === '/') res.writeHead(302, { location: `/link-${++redirects}` }).end();
+      else if (req.url === '/link-1') res.writeHead(403).end();
+      else res.end('metadata');
+    });
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    expect((await http.get(url)).status).toBe(403);
+    expect((await http.get(url)).body).toBe('metadata');
+  });
+
+  it.each([
+    [404, undefined],
+    [200, undefined],
+    [200, 'invalid'],
+  ] as const)('rechecks missing publish dates after HEAD %s with %s', async (status, header) => {
+    let hits = 0;
+    const date = 'Wed, 21 Oct 2015 07:28:00 GMT';
+    const url = await start((_req, res) => {
+      const first = ++hits === 1;
+      res.statusCode = first ? status : 200;
+      if (!first || header) res.setHeader('last-modified', first ? header! : date);
+      res.end();
+    });
+    const opts = { credentials: [], concurrency: 1, cacheDir: dir };
+    await createHttp(opts).head(url);
+    expect((await createHttp(opts).head(url)).headers['last-modified']).toBe(date);
+  });
+
   it('limits concurrent requests', async () => {
     let inFlight = 0;
     let max = 0;
@@ -297,6 +327,18 @@ describe('createHttp', () => {
     expect(left).not.toContain(fileB);
   });
 
+  it('only prunes expired cache entries and their temporary files', async () => {
+    const tmp = `${cacheName('x')}.123456abcdef.tmp`;
+    const unrelated = ['project.json', 'notes.tmp'];
+    for (const name of [tmp, ...unrelated]) {
+      const file = join(dir, name);
+      await writeFile(file, '{}');
+      await utimes(file, 1, 1);
+    }
+    await createHttp({ credentials: [], concurrency: 1, cacheDir: dir }).close();
+    expect((await readdir(dir)).sort()).toEqual(unrelated.sort());
+  });
+
   it('leaves no temp files after writes', async () => {
     const url = await start((_req, res) => res.end('x'));
     const cacheDir = join(dir, 'cache');
@@ -324,10 +366,19 @@ describe('cache dir helpers', () => {
     expect(defaultCacheDir()).toBe(join('/xdg', 'jvm-upgrade'));
   });
 
+  it('clearCache preserves unrelated files in a custom cache directory', async () => {
+    const cacheDir = join(dir, 'shared');
+    await mkdir(cacheDir);
+    await writeFile(join(cacheDir, 'settings.json'), '{}');
+    await writeFile(join(cacheDir, cacheName('entry')), '{}');
+    await clearCache(cacheDir);
+    expect(await readdir(cacheDir)).toEqual(['settings.json']);
+  });
+
   it('clearCache removes the directory', async () => {
     const cacheDir = join(dir, 'cache');
     await mkdir(cacheDir);
-    await writeFile(join(cacheDir, 'a.json'), '{}');
+    await writeFile(join(cacheDir, cacheName('entry')), '{}');
     await clearCache(cacheDir);
     await expect(readdir(cacheDir)).rejects.toThrow();
   });

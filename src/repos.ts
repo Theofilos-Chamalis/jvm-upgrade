@@ -81,12 +81,25 @@ async function fetchGithubTags(http: Http, owner: string, repo: string): Promise
   return tags.map((t) => t.name.replace(/^v(?=\d)/i, ''));
 }
 
-/** Every group in Google's repository, or undefined when its index cannot be read. */
+/** Only use negative lookups when the entire index matches Google's flat list of groups. */
+function parseGoogleGroups(xml: string): Set<string> | undefined {
+  const body = /^\s*(?:<\?xml[^?]*\?>\s*)?<metadata>([\s\S]*)<\/metadata>\s*$/.exec(xml)?.[1]?.trim();
+  if (!body) return undefined;
+  const groups = new Set<string>();
+  const entry = /<([\w.-]+)\s*\/>\s*/y;
+  while (entry.lastIndex < body.length) {
+    const match = entry.exec(body);
+    if (!match) return undefined;
+    groups.add(match[1]!);
+  }
+  return groups;
+}
+
 function loadGoogleGroups(http: Http): Promise<Set<string> | undefined> {
   let p = googleGroups.get(http);
   if (!p) {
     p = http.get(`${GOOGLE}master-index.xml`).then(
-      (res) => (res.status === 200 && res.body.includes('<metadata') ? new Set([...res.body.matchAll(/<([\w.\-]+)\/>/g)].map((m) => m[1]!)) : undefined),
+      (res) => res.status === 200 ? parseGoogleGroups(res.body) : undefined,
       () => undefined,
     );
     googleGroups.set(http, p);
@@ -95,7 +108,6 @@ function loadGoogleGroups(http: Http): Promise<Set<string> | undefined> {
 }
 
 async function versionsFromRepo(http: Http, dep: DepRef, repo: string): Promise<string[]> {
-  if (repo === GOOGLE && (await loadGoogleGroups(http))?.has(dep.group) === false) return [];
   const url = `${repo}${artifactPath(dep.group, dep.artifact)}/maven-metadata.xml`;
   const res = await http.get(url);
   if (res.status === 200) {
@@ -123,16 +135,30 @@ export async function fetchVersions(http: Http, dep: DepRef): Promise<VersionsRe
       return { versions: [], repoOf, errors: [errorText(err)] };
     }
   }
-  const results = await Promise.allSettled(dep.repositories.map((r) => versionsFromRepo(http, dep, r)));
-  const errors: string[] = [];
-  results.forEach((result, i) => {
-    const repo = dep.repositories[i]!;
-    if (result.status === 'rejected') {
-      errors.push(`${repo}: ${errorText(result.reason)}`);
-      return;
+  const lookup = async (repo: string) => {
+    try {
+      return { repo, versions: await versionsFromRepo(http, dep, repo) };
+    } catch (err) {
+      return { repo, versions: [], error: `${repo}: ${errorText(err)}` };
     }
-    for (const v of result.value) if (!repoOf.has(v)) repoOf.set(v, repo);
-  });
+  };
+
+  const results = await Promise.all(dep.repositories.map(async (repo) => {
+    if (repo === GOOGLE && dep.repositories.length > 1 && (await loadGoogleGroups(http))?.has(dep.group) === false) {
+      return undefined;
+    }
+    return lookup(repo);
+  }));
+  // The index can lag a new publication. Don't let a skipped lookup leave the dependency unresolved.
+  const skipped = results.indexOf(undefined);
+  if (skipped !== -1 && !results.some((r) => r?.versions.length)) results[skipped] = await lookup(GOOGLE);
+
+  const errors: string[] = [];
+  for (const result of results) {
+    if (!result) continue;
+    if (result.error) errors.push(result.error);
+    for (const v of result.versions) if (!repoOf.has(v)) repoOf.set(v, result.repo);
+  }
   return { versions: [...repoOf.keys()], repoOf, errors };
 }
 

@@ -44,22 +44,55 @@ describe('fetchVersions', () => {
     expect(r.errors).toEqual([]);
   });
 
-  it('asks Google only for groups in its index', async () => {
+  it('skips an unlisted Google group when another repository has versions', async () => {
     const index = `${GOOGLE}master-index.xml`;
-    const core = { group: 'androidx.core', artifact: 'core', kind: 'library' as const, repositories: [GOOGLE] };
     const coreUrl = `${GOOGLE}androidx/core/core/maven-metadata.xml`;
-    const http = fakeHttp({ [index]: ok('<metadata>\n  <androidx.core/>\n</metadata>'), [coreUrl]: ok(meta('1.0')) });
+    const http = fakeHttp({
+      [index]: ok('<?xml version="1.0"?>\n<metadata>\n  <androidx.core />\n</metadata>'),
+      [coreUrl]: ok(meta('1.0')),
+      [`${A}${path}`]: ok(meta('2.0')),
+    });
+    const core = { ...dep, group: 'androidx.core', repositories: [GOOGLE, A] };
     expect((await fetchVersions(http, core)).versions).toEqual(['1.0']);
-    expect(await fetchVersions(http, { ...core, group: 'junit' })).toMatchObject({ versions: [], errors: [] });
-    expect(http.calls).toEqual([`GET ${index}`, `GET ${coreUrl}`]);
+    expect((await fetchVersions(http, { ...dep, repositories: [GOOGLE, A] })).versions).toEqual(['2.0']);
+    expect(http.calls.filter((call) => call.startsWith(`GET ${GOOGLE}`))).toEqual([`GET ${index}`, `GET ${coreUrl}`]);
+  });
+
+  it('checks Google for a new group when no other repository has versions', async () => {
+    const http = fakeHttp({
+      [`${GOOGLE}master-index.xml`]: ok('<metadata><other.group/></metadata>'),
+      [`${GOOGLE}${path}`]: ok(meta('1.0')),
+      [`${B}${path}`]: new Error('offline'),
+    });
+    const result = await fetchVersions(http, { ...dep, repositories: [A, GOOGLE, B] });
+    expect(result.versions).toEqual(['1.0']);
+    expect(result.repoOf.get('1.0')).toBe(GOOGLE);
+    expect(result.errors).toEqual([`${B}: offline`]);
+  });
+
+  it('needs no index request when Google is the only repository', async () => {
+    const http = fakeHttp({ [`${GOOGLE}${path}`]: ok(meta('1.0')) });
+    await fetchVersions(http, { ...dep, repositories: [GOOGLE] });
+    expect(http.calls).toEqual([`GET ${GOOGLE}${path}`]);
   });
 
   it('asks Google directly when its index cannot be read', async () => {
     const url = `${GOOGLE}androidx/core/core/maven-metadata.xml`;
-    for (const index of [new Error('offline'), ok('<html></html>')]) {
-      const http = fakeHttp({ [`${GOOGLE}master-index.xml`]: index, [url]: ok(meta('1.0')) });
-      const dep = { group: 'androidx.core', artifact: 'core', kind: 'library' as const, repositories: [GOOGLE] };
-      expect((await fetchVersions(http, dep)).versions).toEqual(['1.0']);
+    for (const index of [
+      new Error('offline'),
+      ok('<html></html>'),
+      ok('<metadata></metadata>'),
+      ok('<metadata><other.group/>'),
+      ok('<metadata><other.group/><androidx.core versions="1.0"/></metadata>'),
+      ok('<metadata><versioning><latest>1.0</latest></versioning></metadata>'),
+    ]) {
+      const http = fakeHttp({
+        [`${GOOGLE}master-index.xml`]: index,
+        [url]: ok(meta('1.0')),
+        [`${A}androidx/core/core/maven-metadata.xml`]: ok(meta('0.9')),
+      });
+      const core = { ...dep, group: 'androidx.core', repositories: [GOOGLE, A] };
+      expect((await fetchVersions(http, core)).versions).toEqual(['1.0', '0.9']);
     }
   });
 

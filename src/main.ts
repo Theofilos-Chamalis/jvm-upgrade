@@ -4,7 +4,7 @@ import { relative, resolve } from 'node:path';
 import { parseArgs, styleText } from 'node:util';
 import { applyEdits, EditConflictError, EncodingError } from './apply.js';
 import { getChangelog } from './changelog.js';
-import { ConfigError, loadCredentials, loadUserConfig, projectConfigResolver, splitPatterns } from './config.js';
+import { ConfigError, DEFAULTS, loadCredentials, loadUserConfig, projectConfigResolver, splitPatterns } from './config.js';
 import { changelogUrl, formatChangelog, formatChangelogHeader, formatChangelogLinks, renderTable, toJson } from './format.js';
 import { clearCache, createHttp, defaultCacheDir } from './http.js';
 import { planEdits } from './plan.js';
@@ -43,7 +43,7 @@ Output
       --no-progress        Hide progress bars
 
 Network
-      --concurrency <n>    Parallel HTTP requests (default: 16)
+      --concurrency <n>    Parallel HTTP requests (default: ${DEFAULTS.concurrency})
       --no-cache           Do not use the metadata cache
       --clear-cache        Delete the metadata cache first
 

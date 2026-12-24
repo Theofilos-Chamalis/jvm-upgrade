@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,8 +36,34 @@ export function defaultCacheDir(): string {
   return join(homedir(), '.cache', 'jvm-upgrade');
 }
 
+// A custom cache directory can contain unrelated files. Only touch names we generate.
+const CACHE_FILE = /^[a-f0-9]{64}\.json(?:\.[a-f0-9]{12}\.tmp)?$/;
+
+async function removeCacheFiles(dir: string, olderThan?: number): Promise<void> {
+  const names = await readdir(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return [];
+    throw err;
+  });
+  const files = names.filter((name) => CACHE_FILE.test(name));
+  // Bound outstanding filesystem operations even after scanning many projects.
+  const batchSize = 64;
+  for (let i = 0; i < files.length; i += batchSize) {
+    await Promise.all(files.slice(i, i + batchSize).map(async (name) => {
+      const file = join(dir, name);
+      if (olderThan !== undefined) {
+        const info = await stat(file).catch(() => undefined);
+        if (!info || info.mtimeMs >= olderThan) return;
+      }
+      await rm(file, { force: true });
+    }));
+  }
+}
+
 export async function clearCache(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true });
+  await removeCacheFiles(dir);
+  await rmdir(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY') throw err;
+  });
 }
 
 export function authHeader(url: string, credentials: Credential[]): string | undefined {
@@ -112,17 +138,26 @@ async function atomicWrite(file: string, data: string): Promise<void> {
   }
 }
 
-const cacheable = (res: HttpResponse) => res.status === 200 || res.status === 404;
+function cacheable(method: Method, res: HttpResponse): boolean {
+  if (method === 'GET') return res.status === 200 || res.status === 404;
+  // A missing publish date passes --cooldown. Give the repository another chance next run.
+  return res.status === 200 && Number.isFinite(Date.parse(res.headers['last-modified'] ?? ''));
+}
 
 const isRedirect = (status: number) => status >= 300 && status < 400;
 
-/** Runs `load` once per key and keeps good answers for the whole run. Errors and 5xx/429 can be retried later. */
-function share(pending: Map<string, Promise<HttpResponse>>, key: string, load: () => Promise<HttpResponse>): Promise<HttpResponse> {
+/** Share pending requests, but retry failures and resolve fresh redirect locations on subsequent attempts. */
+function share(
+  pending: Map<string, Promise<HttpResponse>>,
+  method: Method,
+  key: string,
+  load: () => Promise<HttpResponse>,
+): Promise<HttpResponse> {
   let p = pending.get(key);
   if (!p) {
     p = load();
     pending.set(key, p);
-    p.then((res) => cacheable(res) || isRedirect(res.status) || pending.delete(key), () => pending.delete(key));
+    p.then((res) => cacheable(method, res) || pending.delete(key), () => pending.delete(key));
   }
   return p;
 }
@@ -158,7 +193,7 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
   }
 
   async function writeCache(key: string, res: HttpResponse): Promise<void> {
-    if (!cacheDir || !cacheable(res)) return;
+    if (!cacheDir) return;
     try {
       dirReady ??= mkdir(cacheDir, { recursive: true });
       await dirReady;
@@ -203,15 +238,14 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
    * Repositories often redirect to files that are requested directly too: the Gradle Plugin Portal sends every
    * library to Maven Central. Each hop is shared on its own, so redirects never wait for each other in a circle.
    */
-  async function network(method: Method, url: string): Promise<HttpResponse> {
-    const auth = authHeader(url, opts.credentials);
+  async function network(method: Method, url: string, auth?: string): Promise<HttpResponse> {
     let current = url;
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
       const hop = current;
       const res =
         auth && sameOrigin(hop, url)
           ? await fetchWithRetry(method, hop, auth)
-          : await share(hops, `${method} ${hop}`, () => fetchWithRetry(method, hop));
+          : await share(hops, method, `${method} ${hop}`, () => fetchWithRetry(method, hop));
       const location = res.headers.location;
       if (!isRedirect(res.status) || !location) return res;
       current = new URL(location, current).toString();
@@ -219,33 +253,25 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
     throw new Error(`Too many redirects: ${url}`);
   }
 
-  async function request(method: Method, url: string): Promise<HttpResponse> {
-    if (url.startsWith('file:')) return readLocal(url, method);
-    if (authHeader(url, opts.credentials) !== undefined) return network(method, url);
+  function request(method: Method, url: string): Promise<HttpResponse> {
     const key = method === 'GET' ? url : `${method} ${url}`;
-    const cached = await readCache(key);
-    if (cached) return cached;
-    const res = await network(method, url);
-    await writeCache(key, res);
-    return res;
+    return share(inflight, method, key, async () => {
+      if (url.startsWith('file:')) return readLocal(url, method);
+      const auth = authHeader(url, opts.credentials);
+      if (auth) return network(method, url, auth);
+      const cached = await readCache(key);
+      if (cached && cacheable(method, cached)) return cached;
+      const res = await network(method, url);
+      if (cacheable(method, res)) await writeCache(key, res);
+      return res;
+    });
   }
 
   return {
-    get: (url) => share(inflight, url, () => request('GET', url)),
+    get: (url) => request('GET', url),
     head: (url) => request('HEAD', url),
     async close() {
-      if (!cacheDir) return;
-      const files = await readdir(cacheDir).catch(() => [] as string[]);
-      const ours = files.filter((f) => f.endsWith('.json') || f.endsWith('.tmp'));
-      await Promise.all(ours.map((f) => pruneFile(join(cacheDir, f), ttl)));
+      if (cacheDir) await removeCacheFiles(cacheDir, Date.now() - ttl).catch(() => {});
     },
   };
-}
-
-async function pruneFile(file: string, ttl: number): Promise<void> {
-  try {
-    if (Date.now() - (await stat(file)).mtimeMs > ttl) await rm(file, { force: true });
-  } catch {
-    // already removed by another run
-  }
 }
