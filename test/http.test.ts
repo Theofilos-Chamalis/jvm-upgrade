@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile, mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -339,6 +339,15 @@ describe('createHttp', () => {
     expect((await readdir(dir)).sort()).toEqual(unrelated.sort());
   });
 
+  it('keeps pruning when an entry cannot be removed', async () => {
+    const entry = (i: number) => `${String(i).padStart(64, '0')}.json`;
+    await mkdir(join(dir, entry(0)));
+    for (let i = 1; i <= 200; i++) await writeFile(join(dir, entry(i)), '{}');
+    for (let i = 0; i <= 200; i++) await utimes(join(dir, entry(i)), 1, 1);
+    await createHttp({ credentials: [], concurrency: 1, cacheDir: dir }).close();
+    expect(await readdir(dir)).toEqual([entry(0)]);
+  });
+
   it('leaves no temp files after writes', async () => {
     const url = await start((_req, res) => res.end('x'));
     const cacheDir = join(dir, 'cache');
@@ -373,6 +382,21 @@ describe('cache dir helpers', () => {
     await writeFile(join(cacheDir, cacheName('entry')), '{}');
     await clearCache(cacheDir);
     expect(await readdir(cacheDir)).toEqual(['settings.json']);
+  });
+
+  it('clearCache empties a cache directory that is a link', async () => {
+    const target = join(dir, 'target');
+    const link = join(dir, 'link');
+    await mkdir(target);
+    await symlink(target, link, 'junction');
+    await writeFile(join(link, cacheName('entry')), '{}');
+    await clearCache(link);
+    expect(await readdir(target)).toEqual([]);
+  });
+
+  it('clearCache reports entries it cannot remove', async () => {
+    await mkdir(join(dir, cacheName('entry')));
+    await expect(clearCache(dir)).rejects.toThrow();
   });
 
   it('clearCache removes the directory', async () => {

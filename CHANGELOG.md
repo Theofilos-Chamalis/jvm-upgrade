@@ -10,6 +10,7 @@
 
 ### Fixed
 - Automatic cleanup and `--clear-cache` only remove files matching the cache naming scheme, so unrelated files in a custom cache directory are preserved.
+- A cache file that cannot be deleted no longer stops the cleanup or crashes the run.
 
 ## [0.4.0]
 

@@ -47,8 +47,9 @@ async function removeCacheFiles(dir: string, olderThan?: number): Promise<void> 
   const files = names.filter((name) => CACHE_FILE.test(name));
   // Bound outstanding filesystem operations even after scanning many projects.
   const batchSize = 64;
+  const failures: unknown[] = [];
   for (let i = 0; i < files.length; i += batchSize) {
-    await Promise.all(files.slice(i, i + batchSize).map(async (name) => {
+    const batch = await Promise.allSettled(files.slice(i, i + batchSize).map(async (name) => {
       const file = join(dir, name);
       if (olderThan !== undefined) {
         const info = await stat(file).catch(() => undefined);
@@ -56,14 +57,16 @@ async function removeCacheFiles(dir: string, olderThan?: number): Promise<void> 
       }
       await rm(file, { force: true });
     }));
+    for (const r of batch) if (r.status === 'rejected') failures.push(r.reason);
   }
+  // One locked file must not keep the rest of the cache on disk.
+  if (failures.length) throw failures[0];
 }
 
 export async function clearCache(dir: string): Promise<void> {
   await removeCacheFiles(dir);
-  await rmdir(dir).catch((err: NodeJS.ErrnoException) => {
-    if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY') throw err;
-  });
+  // The entries are gone. The directory itself can stay when it is a link, a mount or holds other files.
+  await rmdir(dir).catch(() => {});
 }
 
 export function authHeader(url: string, credentials: Credential[]): string | undefined {
