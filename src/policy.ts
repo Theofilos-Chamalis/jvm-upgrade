@@ -1,5 +1,5 @@
 import type { Candidates, PolicyOptions, Target } from './types.js';
-import { compareVersions, isPrerelease, isSnapshot, upgradeLevel } from './version.js';
+import { compareVersions, isPrerelease, isSameLine, isSnapshot, upgradeLevel } from './version.js';
 
 const DAY_MS = 86_400_000;
 const RANK: Record<Target, number> = { patch: 0, minor: 1, major: 2 };
@@ -13,6 +13,7 @@ export async function selectCandidates(
   const allowSnapshot = isSnapshot(current);
   const allowPre = opts.pre || isPrerelease(current);
   const allowed = [...new Set(versions)]
+    .filter((v) => isSameLine(current, v))
     .filter((v) => (allowSnapshot || !isSnapshot(v)) && (allowPre || !isPrerelease(v)))
     .sort((a, b) => compareVersions(b, a));
 
