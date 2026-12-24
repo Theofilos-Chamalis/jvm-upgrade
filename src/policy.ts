@@ -14,8 +14,8 @@ export async function selectCandidates(
   const allowPre = opts.pre || isPrerelease(current);
   const allowed = [...new Set(versions)]
     .filter((v) => isSameLine(current, v))
-    .filter((v) => (allowSnapshot || !isSnapshot(v)) && (allowPre || !isPrerelease(v)))
-    .sort((a, b) => compareVersions(b, a));
+    .filter((v) => (allowSnapshot || !isSnapshot(v)) && (allowPre || !isPrerelease(v)));
+  const newestFirst = (a: string, b: string) => compareVersions(b, a);
 
   const memo = new Map<string, Promise<boolean>>();
   const cutoff = opts.now.getTime() - opts.cooldownDays * DAY_MS;
@@ -35,7 +35,8 @@ export async function selectCandidates(
 
   const upgrades = allowed
     .map((v) => ({ v, level: upgradeLevel(current, v) }))
-    .filter((c): c is { v: string; level: Target } => c.level !== undefined);
+    .filter((c): c is { v: string; level: Target } => c.level !== undefined)
+    .sort((a, b) => newestFirst(a.v, b.v));
   const upTo = (t: Target) => upgrades.filter((c) => RANK[c.level] <= RANK[t]).map((c) => c.v);
 
   const result: Candidates = {};
@@ -45,7 +46,7 @@ export async function selectCandidates(
   }
 
   if (opts.allowDowngrade && opts.cooldownDays > 0 && !result.major && !(await passes(current))) {
-    const v = await firstPassing(allowed.filter((x) => compareVersions(x, current) < 0));
+    const v = await firstPassing(allowed.filter((x) => compareVersions(x, current) < 0).sort(newestFirst));
     if (v) result.downgrade = v;
   }
   return result;

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- Faster first runs with fewer requests. Files that the Gradle Plugin Portal redirects to Maven Central are downloaded once, and Google's repository is only asked for groups in its index.
+- 16 parallel requests by default, up from 8. Use `--concurrency` to change it.
+- Publish dates used by `--cooldown` are cached like the other metadata.
+- Less CPU time for reading build files and cleaning the cache.
+
 ## [0.4.0]
 
 ### Added

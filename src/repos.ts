@@ -1,3 +1,4 @@
+import { GOOGLE } from './scan/repos.js';
 import type { Dependency, Http } from './types.js';
 
 type DepRef = Pick<Dependency, 'group' | 'artifact' | 'kind' | 'repositories'>;
@@ -19,6 +20,7 @@ interface GradleVersion {
 
 const GRADLE_VERSIONS_URL = 'https://services.gradle.org/versions/all';
 
+const googleGroups = new WeakMap<Http, Promise<Set<string> | undefined>>();
 const gradleBuildTimes = new WeakMap<Http, Promise<Map<string, string>>>();
 const publishedMemo = new WeakMap<Http, Map<string, Promise<Date | undefined>>>();
 
@@ -79,7 +81,21 @@ async function fetchGithubTags(http: Http, owner: string, repo: string): Promise
   return tags.map((t) => t.name.replace(/^v(?=\d)/i, ''));
 }
 
+/** Every group in Google's repository, or undefined when its index cannot be read. */
+function loadGoogleGroups(http: Http): Promise<Set<string> | undefined> {
+  let p = googleGroups.get(http);
+  if (!p) {
+    p = http.get(`${GOOGLE}master-index.xml`).then(
+      (res) => (res.status === 200 && res.body.includes('<metadata') ? new Set([...res.body.matchAll(/<([\w.\-]+)\/>/g)].map((m) => m[1]!)) : undefined),
+      () => undefined,
+    );
+    googleGroups.set(http, p);
+  }
+  return p;
+}
+
 async function versionsFromRepo(http: Http, dep: DepRef, repo: string): Promise<string[]> {
+  if (repo === GOOGLE && (await loadGoogleGroups(http))?.has(dep.group) === false) return [];
   const url = `${repo}${artifactPath(dep.group, dep.artifact)}/maven-metadata.xml`;
   const res = await http.get(url);
   if (res.status === 200) {

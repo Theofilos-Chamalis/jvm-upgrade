@@ -85,6 +85,59 @@ describe('createHttp', () => {
     expect(seen).toEqual(['Bearer secret', undefined]);
   });
 
+  it('downloads a redirect target once when it is also requested directly', async () => {
+    const hits: string[] = [];
+    const central = await start((req, res) => {
+      hits.push(req.url!);
+      setTimeout(() => res.end('metadata'), 20);
+    });
+    const portal = await start((req, res) => void res.writeHead(303, { location: `${central}${req.url!.slice(1)}` }).end());
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    const all = await Promise.all([http.get(`${central}a`), http.get(`${portal}a`), http.get(`${portal}b`)]);
+    expect(all.map((r) => r.body)).toEqual(['metadata', 'metadata', 'metadata']);
+    expect(hits.sort()).toEqual(['/a', '/b']);
+  });
+
+  it('does not share an authenticated request with a redirect that has no credentials', async () => {
+    const seen: (string | undefined)[] = [];
+    const secret = await start((req, res) => {
+      seen.push(req.headers.authorization);
+      res.statusCode = req.headers.authorization ? 200 : 401;
+      res.end(req.headers.authorization ? 'secret' : '');
+    });
+    const open = await start((_req, res) => void res.writeHead(302, { location: `${secret}a` }).end());
+    const http = createHttp({ credentials: [{ url: secret, token: 't' }], concurrency: 4 });
+    const [direct, redirected] = await Promise.all([http.get(`${secret}a`), http.get(`${open}a`)]);
+    expect(direct.body).toBe('secret');
+    expect(redirected.status).toBe(401);
+    expect(seen.sort()).toEqual(['Bearer t', undefined]);
+  });
+
+  it('gives up on repositories that redirect to each other', async () => {
+    let b = '';
+    const a = await start((_req, res) => void res.writeHead(302, { location: b }).end());
+    b = await start((_req, res) => void res.writeHead(302, { location: a }).end());
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    const results = await Promise.allSettled([http.get(a), http.get(b)]);
+    for (const r of results) expect(String((r as PromiseRejectedResult).reason)).toContain('Too many redirects');
+  });
+
+  it('caches HEAD answers apart from GET', async () => {
+    const methods: string[] = [];
+    const url = await start((req, res) => {
+      methods.push(req.method!);
+      res.setHeader('last-modified', 'Wed, 21 Oct 2015 07:28:00 GMT');
+      res.end('body');
+    });
+    const cacheDir = join(dir, 'cache');
+    for (let i = 0; i < 2; i++) {
+      const http = createHttp({ credentials: [], concurrency: 1, cacheDir });
+      expect((await http.head(url)).headers['last-modified']).toBe('Wed, 21 Oct 2015 07:28:00 GMT');
+      expect((await http.get(url)).body).toBe('body');
+    }
+    expect(methods).toEqual(['HEAD', 'GET']);
+  });
+
   it('limits concurrent requests', async () => {
     let inFlight = 0;
     let max = 0;
@@ -229,7 +282,9 @@ describe('createHttp', () => {
     for (const f of [fileA, fileB]) {
       const p = join(cacheDir, f);
       const entry = JSON.parse(await readFile(p, 'utf8'));
-      await writeFile(p, JSON.stringify({ ...entry, time: Date.now() - 5000 }));
+      const old = Date.now() - 5000;
+      await writeFile(p, JSON.stringify({ ...entry, time: old }));
+      await utimes(p, new Date(old), new Date(old));
     }
     await writeFile(join(cacheDir, 'stale.tmp'), '');
     const fresh = createHttp({ credentials: [], concurrency: 1, cacheDir, ttlMs: 1000 });

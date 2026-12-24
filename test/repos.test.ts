@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fetchPom, fetchPublishedAt, fetchVersions, parseGradleBuildTime, parseMetadata } from '../src/repos.js';
+import { GOOGLE } from '../src/scan/repos.js';
 import type { Http, HttpResponse } from '../src/types.js';
 
 type Route = HttpResponse | Error;
@@ -41,6 +42,25 @@ describe('fetchVersions', () => {
     expect(r.repoOf.get('1.1')).toBe(A);
     expect(r.repoOf.get('2.0')).toBe(B);
     expect(r.errors).toEqual([]);
+  });
+
+  it('asks Google only for groups in its index', async () => {
+    const index = `${GOOGLE}master-index.xml`;
+    const core = { group: 'androidx.core', artifact: 'core', kind: 'library' as const, repositories: [GOOGLE] };
+    const coreUrl = `${GOOGLE}androidx/core/core/maven-metadata.xml`;
+    const http = fakeHttp({ [index]: ok('<metadata>\n  <androidx.core/>\n</metadata>'), [coreUrl]: ok(meta('1.0')) });
+    expect((await fetchVersions(http, core)).versions).toEqual(['1.0']);
+    expect(await fetchVersions(http, { ...core, group: 'junit' })).toMatchObject({ versions: [], errors: [] });
+    expect(http.calls).toEqual([`GET ${index}`, `GET ${coreUrl}`]);
+  });
+
+  it('asks Google directly when its index cannot be read', async () => {
+    const url = `${GOOGLE}androidx/core/core/maven-metadata.xml`;
+    for (const index of [new Error('offline'), ok('<html></html>')]) {
+      const http = fakeHttp({ [`${GOOGLE}master-index.xml`]: index, [url]: ok(meta('1.0')) });
+      const dep = { group: 'androidx.core', artifact: 'core', kind: 'library' as const, repositories: [GOOGLE] };
+      expect((await fetchVersions(http, dep)).versions).toEqual(['1.0']);
+    }
   });
 
   it('treats 404 as empty and 401/403/network failure as errors', async () => {

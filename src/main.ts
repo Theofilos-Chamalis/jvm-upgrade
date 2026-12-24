@@ -43,7 +43,7 @@ Output
       --no-progress        Hide progress bars
 
 Network
-      --concurrency <n>    Parallel HTTP requests (default: 8)
+      --concurrency <n>    Parallel HTTP requests (default: 16)
       --no-cache           Do not use the metadata cache
       --clear-cache        Delete the metadata cache first
 

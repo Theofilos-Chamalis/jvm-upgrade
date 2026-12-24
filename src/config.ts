@@ -30,7 +30,7 @@ export const DEFAULTS: UserOptions = {
   exclude: [],
   repositories: [],
   noCache: false,
-  concurrency: 8,
+  concurrency: 16,
 };
 
 export class ConfigError extends Error {}

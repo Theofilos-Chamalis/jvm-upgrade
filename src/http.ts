@@ -17,6 +17,8 @@ export interface HttpOptions {
   userAgent?: string;
 }
 
+type Method = 'GET' | 'HEAD';
+
 interface CacheEntry extends HttpResponse {
   time: number;
 }
@@ -88,7 +90,7 @@ function limiter(max: number) {
   };
 }
 
-async function readLocal(url: string, method: 'GET' | 'HEAD'): Promise<HttpResponse> {
+async function readLocal(url: string, method: Method): Promise<HttpResponse> {
   try {
     const path = fileURLToPath(url);
     const { mtime } = await stat(path);
@@ -112,6 +114,19 @@ async function atomicWrite(file: string, data: string): Promise<void> {
 
 const cacheable = (res: HttpResponse) => res.status === 200 || res.status === 404;
 
+const isRedirect = (status: number) => status >= 300 && status < 400;
+
+/** Runs `load` once per key and keeps good answers for the whole run. Errors and 5xx/429 can be retried later. */
+function share(pending: Map<string, Promise<HttpResponse>>, key: string, load: () => Promise<HttpResponse>): Promise<HttpResponse> {
+  let p = pending.get(key);
+  if (!p) {
+    p = load();
+    pending.set(key, p);
+    p.then((res) => cacheable(res) || isRedirect(res.status) || pending.delete(key), () => pending.delete(key));
+  }
+  return p;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> } {
@@ -120,14 +135,15 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
   const cacheDir = opts.noCache ? undefined : opts.cacheDir;
   const limit = limiter(Math.max(1, opts.concurrency));
   const inflight = new Map<string, Promise<HttpResponse>>();
+  const hops = new Map<string, Promise<HttpResponse>>();
   let dirReady: Promise<unknown> | undefined;
 
-  const cacheFile = (url: string) =>
-    join(cacheDir!, `${createHash('sha256').update(url).digest('hex')}.json`);
+  const cacheFile = (key: string) =>
+    join(cacheDir!, `${createHash('sha256').update(key).digest('hex')}.json`);
 
-  async function readCache(url: string): Promise<HttpResponse | undefined> {
+  async function readCache(key: string): Promise<HttpResponse | undefined> {
     if (!cacheDir) return undefined;
-    const file = cacheFile(url);
+    const file = cacheFile(key);
     try {
       const entry = JSON.parse(await readFile(file, 'utf8')) as CacheEntry;
       const age = Date.now() - entry.time;
@@ -141,88 +157,82 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
     return undefined;
   }
 
-  async function writeCache(url: string, res: HttpResponse): Promise<void> {
+  async function writeCache(key: string, res: HttpResponse): Promise<void> {
     if (!cacheDir || !cacheable(res)) return;
     try {
       dirReady ??= mkdir(cacheDir, { recursive: true });
       await dirReady;
-      await atomicWrite(cacheFile(url), JSON.stringify({ ...res, time: Date.now() }));
+      await atomicWrite(cacheFile(key), JSON.stringify({ ...res, time: Date.now() }));
     } catch {
       // cache is best effort
     }
   }
 
-  async function fetchOnce(method: string, url: string): Promise<HttpResponse> {
-    const auth = authHeader(url, opts.credentials);
-    let current = url;
-    for (let i = 0; i <= MAX_REDIRECTS; i++) {
-      const headers: Record<string, string> = { 'user-agent': opts.userAgent ?? 'jvm-upgrade' };
-      if (auth && sameOrigin(current, url)) headers.authorization = auth;
-      const res = await fetch(current, {
-        method,
-        headers,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const location = res.headers.get('location');
-      if (res.status >= 300 && res.status < 400 && location) {
-        await res.body?.cancel();
-        current = new URL(location, current).toString();
-        continue;
-      }
-      if (method === 'HEAD') await res.body?.cancel();
-      return {
-        status: res.status,
-        headers: Object.fromEntries(res.headers),
-        body: method === 'HEAD' ? '' : await res.text(),
-      };
-    }
-    throw new Error(`Too many redirects: ${url}`);
+  /** One request without following redirects. */
+  async function fetchOnce(method: Method, url: string, auth?: string): Promise<HttpResponse> {
+    const res = await fetch(url, {
+      method,
+      headers: { 'user-agent': opts.userAgent ?? 'jvm-upgrade', ...(auth && { authorization: auth }) },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const wantsBody = method === 'GET' && !isRedirect(res.status);
+    if (!wantsBody) await res.body?.cancel();
+    return { status: res.status, headers: Object.fromEntries(res.headers), body: wantsBody ? await res.text() : '' };
   }
 
-  async function network(method: string, url: string): Promise<HttpResponse> {
+  async function fetchWithRetry(method: Method, url: string, auth?: string): Promise<HttpResponse> {
     return limit(async () => {
       opts.onRequest?.();
       try {
         try {
-          const res = await fetchOnce(method, url);
+          const res = await fetchOnce(method, url, auth);
           if (res.status < 500 && res.status !== 429) return res;
         } catch {
           // retried below
         }
         await sleep(300);
-        return await fetchOnce(method, url);
+        return await fetchOnce(method, url, auth);
       } finally {
         opts.onResponse?.();
       }
     });
   }
 
-  async function get(url: string): Promise<HttpResponse> {
-    if (url.startsWith('file:')) return readLocal(url, 'GET');
-    const authed = authHeader(url, opts.credentials) !== undefined;
-    const cached = authed ? undefined : await readCache(url);
+  /**
+   * Repositories often redirect to files that are requested directly too: the Gradle Plugin Portal sends every
+   * library to Maven Central. Each hop is shared on its own, so redirects never wait for each other in a circle.
+   */
+  async function network(method: Method, url: string): Promise<HttpResponse> {
+    const auth = authHeader(url, opts.credentials);
+    let current = url;
+    for (let i = 0; i <= MAX_REDIRECTS; i++) {
+      const hop = current;
+      const res =
+        auth && sameOrigin(hop, url)
+          ? await fetchWithRetry(method, hop, auth)
+          : await share(hops, `${method} ${hop}`, () => fetchWithRetry(method, hop));
+      const location = res.headers.location;
+      if (!isRedirect(res.status) || !location) return res;
+      current = new URL(location, current).toString();
+    }
+    throw new Error(`Too many redirects: ${url}`);
+  }
+
+  async function request(method: Method, url: string): Promise<HttpResponse> {
+    if (url.startsWith('file:')) return readLocal(url, method);
+    if (authHeader(url, opts.credentials) !== undefined) return network(method, url);
+    const key = method === 'GET' ? url : `${method} ${url}`;
+    const cached = await readCache(key);
     if (cached) return cached;
-    const res = await network('GET', url);
-    if (!authed) await writeCache(url, res);
+    const res = await network(method, url);
+    await writeCache(key, res);
     return res;
   }
 
   return {
-    get(url) {
-      let p = inflight.get(url);
-      if (!p) {
-        p = get(url);
-        inflight.set(url, p);
-        // Keep good answers for the whole run; let errors and 5xx/429 be retried later.
-        p.then((res) => cacheable(res) || inflight.delete(url), () => inflight.delete(url));
-      }
-      return p;
-    },
-    async head(url) {
-      if (url.startsWith('file:')) return readLocal(url, 'HEAD');
-      return network('HEAD', url);
-    },
+    get: (url) => share(inflight, url, () => request('GET', url)),
+    head: (url) => request('HEAD', url),
     async close() {
       if (!cacheDir) return;
       const files = await readdir(cacheDir).catch(() => [] as string[]);
@@ -234,13 +244,8 @@ export function createHttp(opts: HttpOptions): Http & { close(): Promise<void> }
 
 async function pruneFile(file: string, ttl: number): Promise<void> {
   try {
-    if (file.endsWith('.tmp')) {
-      if (Date.now() - (await stat(file)).mtimeMs > ttl) await rm(file, { force: true });
-      return;
-    }
-    const entry = JSON.parse(await readFile(file, 'utf8')) as CacheEntry;
-    if (Date.now() - entry.time > ttl) await rm(file, { force: true });
+    if (Date.now() - (await stat(file)).mtimeMs > ttl) await rm(file, { force: true });
   } catch {
-    await rm(file, { force: true });
+    // already removed by another run
   }
 }

@@ -80,7 +80,7 @@ jvm-upgrade path/to/project
 | `--error-on-outdated` | | Exit with code 1 when upgrades are available (for CI) |
 | `--verbose` | | Also list dependencies that are up to date |
 | `--no-progress` | | Hide progress bars |
-| `--concurrency <n>` | `8` | Parallel HTTP requests |
+| `--concurrency <n>` | `16` | Parallel HTTP requests |
 | `--no-cache` | | Do not use the metadata cache |
 | `--clear-cache` | | Delete the metadata cache first |
 
