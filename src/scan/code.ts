@@ -22,7 +22,7 @@ export interface Span {
 export const VAR_DECL_RE = /\b(?:val|var|def|String)\s+(\w+)\s*(?::\s*String\s*)?(?:=|by\s+extra\s*\()\s*(["'])([^"'$\n]*)\2/dg;
 
 /** Replaces everything but line breaks with spaces, so offsets stay the same. */
-const blank = (text: string) => text.replace(/[^\n]/g, ' ');
+const blank = (text: string) => text.replace(/[^\n]+/g, (line) => ' '.repeat(line.length));
 
 export function stripCode(src: string): string {
   const token = /\/\/|\/\*|["']/g;

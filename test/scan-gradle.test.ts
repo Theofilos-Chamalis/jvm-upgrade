@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { stripCode } from '../src/scan/code.js';
 import { scanProject } from '../src/scan/index.js';
 import { GOOGLE, GRADLE_PLUGIN_PORTAL, JITPACK, MAVEN_CENTRAL } from '../src/scan/repos.js';
 import type { Dependency, ScanResult } from '../src/types.js';
@@ -29,6 +30,15 @@ function expectLocationsMatch(result: ScanResult): void {
     expect(content.slice(dep.location.start, dep.location.end), `${dep.group}:${dep.artifact}`).toBe(dep.version);
   }
 }
+
+it('preserves string contents, line breaks and UTF-16 offsets when blanking comments', () => {
+  const quoted = 'val url = "https://example.org/*path*/"';
+  const suffix = 'implementation("g:a:1.0")';
+  const src = `${quoted} // 🚀\r\n/*α\nβ*/${suffix}`;
+  const stripped = stripCode(src);
+  expect(stripped).toBe(`${quoted}       \n   \n   ${suffix}`);
+  expect(stripped.indexOf(suffix)).toBe(src.indexOf(suffix));
+});
 
 const ktsRoot = fixture('gradle-kts-catalog');
 const ktsResult = await scanProject(ktsRoot);
