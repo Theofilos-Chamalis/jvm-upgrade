@@ -21,26 +21,24 @@ export interface Span {
 /** A variable set to a plain string: `val x = "1"`, `def x = '1'`, `static final String X = "1"`. */
 export const VAR_DECL_RE = /\b(?:val|var|def|String)\s+(\w+)\s*(?::\s*String\s*)?(?:=|by\s+extra\s*\()\s*(["'])([^"'$\n]*)\2/dg;
 
+/** Replaces everything but line breaks with spaces, so offsets stay the same. */
+const blank = (text: string) => text.replace(/[^\n]+/g, (line) => ' '.repeat(line.length));
+
 export function stripCode(src: string): string {
-  const out = src.split('');
-  const blank = (from: number, to: number) => {
-    for (let k = from; k < to; k++) if (src[k] !== '\n') out[k] = ' ';
-  };
-  let i = 0;
-  while (i < src.length) {
-    if (src.startsWith('//', i)) {
-      const end = src.indexOf('\n', i);
-      blank(i, (i = end < 0 ? src.length : end));
-    } else if (src.startsWith('/*', i)) {
-      const close = src.indexOf('*/', i + 2);
-      blank(i, (i = close < 0 ? src.length : close + 2));
-    } else if (src[i] === '"' || src[i] === "'") {
-      i = skipString(src, i);
-    } else {
-      i++;
+  const token = /\/\/|\/\*|["']/g;
+  let out = '';
+  let copied = 0;
+  for (let m = token.exec(src); m; m = token.exec(src)) {
+    if (m[0] === '"' || m[0] === "'") {
+      token.lastIndex = skipString(src, m.index);
+      continue;
     }
+    const close = m[0] === '//' ? src.indexOf('\n', m.index) : src.indexOf('*/', m.index + 2);
+    const end = close < 0 ? src.length : m[0] === '//' ? close : close + 2;
+    out += src.slice(copied, m.index) + blank(src.slice(m.index, end));
+    copied = token.lastIndex = end;
   }
-  return out.join('');
+  return out + src.slice(copied);
 }
 
 function skipString(src: string, i: number): number {

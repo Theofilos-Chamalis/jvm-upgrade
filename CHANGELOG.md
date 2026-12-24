@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.1]
+
+### Changed
+- Faster first runs with fewer requests. Files that the Gradle Plugin Portal redirects to Maven Central are downloaded once, and Google's group index avoids unnecessary requests. We check Google directly if the index is unreadable or no other repository has versions.
+- 16 parallel requests by default, up from 8. Use `--concurrency` to change it.
+- Valid publish dates used by `--cooldown` are cached for an hour. Missing dates are checked again on the next run.
+- Less CPU time for reading build files and selecting upgrades. Cache cleanup runs in bounded batches.
+
+### Fixed
+- Automatic cleanup and `--clear-cache` only remove files matching the cache naming scheme, so unrelated files in a custom cache directory are preserved.
+- A cache file that cannot be deleted no longer stops the cleanup or crashes the run.
+
 ## [0.4.0]
 
 ### Added

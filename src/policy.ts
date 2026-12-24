@@ -2,7 +2,6 @@ import type { Candidates, PolicyOptions, Target } from './types.js';
 import { compareVersions, isPrerelease, isSameLine, isSnapshot, upgradeLevel } from './version.js';
 
 const DAY_MS = 86_400_000;
-const RANK: Record<Target, number> = { patch: 0, minor: 1, major: 2 };
 
 export async function selectCandidates(
   current: string,
@@ -12,41 +11,44 @@ export async function selectCandidates(
 ): Promise<Candidates> {
   const allowSnapshot = isSnapshot(current);
   const allowPre = opts.pre || isPrerelease(current);
-  const allowed = [...new Set(versions)]
-    .filter((v) => isSameLine(current, v))
-    .filter((v) => (allowSnapshot || !isSnapshot(v)) && (allowPre || !isPrerelease(v)))
-    .sort((a, b) => compareVersions(b, a));
-
-  const memo = new Map<string, Promise<boolean>>();
+  const allowed = [...new Set(versions)].filter((v) => {
+    if (!isSameLine(current, v)) return false;
+    // Snapshots are also prereleases. Only check them separately when other prereleases are allowed.
+    return allowPre ? allowSnapshot || !isSnapshot(v) : !isPrerelease(v);
+  });
   const cutoff = opts.now.getTime() - opts.cooldownDays * DAY_MS;
-  const passes = (v: string): Promise<boolean> => {
-    if (opts.cooldownDays <= 0) return Promise.resolve(true);
-    let p = memo.get(v);
-    if (!p) {
-      p = publishedAt(v).then((d) => !d || d.getTime() <= cutoff);
-      memo.set(v, p);
-    }
-    return p;
-  };
-  const firstPassing = async (list: string[]) => {
-    for (const v of list) if (await passes(v)) return v;
-    return undefined;
+  const passes = async (v: string) => {
+    const date = await publishedAt(v);
+    return !date || date.getTime() <= cutoff;
   };
 
-  const upgrades = allowed
-    .map((v) => ({ v, level: upgradeLevel(current, v) }))
-    .filter((c): c is { v: string; level: Target } => c.level !== undefined);
-  const upTo = (t: Target) => upgrades.filter((c) => RANK[c.level] <= RANK[t]).map((c) => c.v);
+  const upgrades: { version: string; level: Target }[] = [];
+  for (const version of allowed) {
+    const level = upgradeLevel(current, version);
+    if (level) upgrades.push({ version, level });
+  }
+  upgrades.sort((a, b) => compareVersions(b.version, a.version));
 
+  // Each upgrade satisfies its own target and every broader target. Check its date at most once.
   const result: Candidates = {};
-  for (const t of ['major', 'minor', 'patch'] as const) {
-    const v = await firstPassing(upTo(t));
-    if (v) result[t] = v;
+  for (const { version, level } of upgrades) {
+    if (result[level] || (opts.cooldownDays > 0 && !(await passes(version)))) continue;
+    result.major ??= version;
+    if (level !== 'major') result.minor ??= version;
+    if (level === 'patch') {
+      result.patch = version;
+      break;
+    }
   }
 
   if (opts.allowDowngrade && opts.cooldownDays > 0 && !result.major && !(await passes(current))) {
-    const v = await firstPassing(allowed.filter((x) => compareVersions(x, current) < 0));
-    if (v) result.downgrade = v;
+    const older = allowed.filter((v) => compareVersions(v, current) < 0).sort((a, b) => compareVersions(b, a));
+    for (const version of older) {
+      if (await passes(version)) {
+        result.downgrade = version;
+        break;
+      }
+    }
   }
   return result;
 }

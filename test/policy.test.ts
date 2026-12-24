@@ -83,6 +83,15 @@ describe('selectCandidates', () => {
     expect(pub).not.toHaveBeenCalled();
   });
 
+  it('checks a shared candidate once and skips older releases for satisfied targets', async () => {
+    const pub = dates({ '1.0.4': 1, '1.0.3': 8 });
+    const vs = ['1.0.1', '1.0.3', '1.0.4', '1.0.2', '1.0.4'];
+    expect(await selectCandidates('1.0.0', vs, opts({ cooldownDays: 7 }), pub)).toEqual({
+      patch: '1.0.3', minor: '1.0.3', major: '1.0.3',
+    });
+    expect(pub.mock.calls).toEqual([['1.0.4'], ['1.0.3']]);
+  });
+
   it('applies cooldown, keeping unknown dates', async () => {
     const pub = dates({ '2.1.0': 1, '2.0.0': 30, '1.2.1': 2, '1.2.0': 20, '1.0.2': 3 });
     const c = await selectCandidates('1.0.1', versions, opts({ cooldownDays: 7 }), pub);

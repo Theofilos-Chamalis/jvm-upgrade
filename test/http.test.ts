@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile, mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,6 +83,89 @@ describe('createHttp', () => {
     const res = await http.get(`${main}x`);
     expect(res.body).toBe('ok');
     expect(seen).toEqual(['Bearer secret', undefined]);
+  });
+
+  it('downloads a redirect target once when it is also requested directly', async () => {
+    const hits: string[] = [];
+    const central = await start((req, res) => {
+      hits.push(req.url!);
+      setTimeout(() => res.end('metadata'), 20);
+    });
+    const portal = await start((req, res) => void res.writeHead(303, { location: `${central}${req.url!.slice(1)}` }).end());
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    const all = await Promise.all([http.get(`${central}a`), http.get(`${portal}a`), http.get(`${portal}b`)]);
+    expect(all.map((r) => r.body)).toEqual(['metadata', 'metadata', 'metadata']);
+    expect(hits.sort()).toEqual(['/a', '/b']);
+  });
+
+  it('does not share an authenticated request with a redirect that has no credentials', async () => {
+    const seen: (string | undefined)[] = [];
+    const secret = await start((req, res) => {
+      seen.push(req.headers.authorization);
+      res.statusCode = req.headers.authorization ? 200 : 401;
+      res.end(req.headers.authorization ? 'secret' : '');
+    });
+    const open = await start((_req, res) => void res.writeHead(302, { location: `${secret}a` }).end());
+    const http = createHttp({ credentials: [{ url: secret, token: 't' }], concurrency: 4 });
+    const [direct, redirected] = await Promise.all([http.get(`${secret}a`), http.get(`${open}a`)]);
+    expect(direct.body).toBe('secret');
+    expect(redirected.status).toBe(401);
+    expect(seen.sort()).toEqual(['Bearer t', undefined]);
+  });
+
+  it('gives up on repositories that redirect to each other', async () => {
+    let b = '';
+    const a = await start((_req, res) => void res.writeHead(302, { location: b }).end());
+    b = await start((_req, res) => void res.writeHead(302, { location: a }).end());
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    const results = await Promise.allSettled([http.get(a), http.get(b)]);
+    for (const r of results) expect(String((r as PromiseRejectedResult).reason)).toContain('Too many redirects');
+  });
+
+  it('caches HEAD answers apart from GET', async () => {
+    const methods: string[] = [];
+    const url = await start((req, res) => {
+      methods.push(req.method!);
+      res.setHeader('last-modified', 'Wed, 21 Oct 2015 07:28:00 GMT');
+      res.end('body');
+    });
+    const cacheDir = join(dir, 'cache');
+    for (let i = 0; i < 2; i++) {
+      const http = createHttp({ credentials: [], concurrency: 1, cacheDir });
+      expect((await http.head(url)).headers['last-modified']).toBe('Wed, 21 Oct 2015 07:28:00 GMT');
+      expect((await http.get(url)).body).toBe('body');
+    }
+    expect(methods).toEqual(['HEAD', 'GET']);
+  });
+
+  it('refreshes a redirect after its target fails', async () => {
+    let redirects = 0;
+    const url = await start((req, res) => {
+      if (req.url === '/') res.writeHead(302, { location: `/link-${++redirects}` }).end();
+      else if (req.url === '/link-1') res.writeHead(403).end();
+      else res.end('metadata');
+    });
+    const http = createHttp({ credentials: [], concurrency: 1 });
+    expect((await http.get(url)).status).toBe(403);
+    expect((await http.get(url)).body).toBe('metadata');
+  });
+
+  it.each([
+    [404, undefined],
+    [200, undefined],
+    [200, 'invalid'],
+  ] as const)('rechecks missing publish dates after HEAD %s with %s', async (status, header) => {
+    let hits = 0;
+    const date = 'Wed, 21 Oct 2015 07:28:00 GMT';
+    const url = await start((_req, res) => {
+      const first = ++hits === 1;
+      res.statusCode = first ? status : 200;
+      if (!first || header) res.setHeader('last-modified', first ? header! : date);
+      res.end();
+    });
+    const opts = { credentials: [], concurrency: 1, cacheDir: dir };
+    await createHttp(opts).head(url);
+    expect((await createHttp(opts).head(url)).headers['last-modified']).toBe(date);
   });
 
   it('limits concurrent requests', async () => {
@@ -229,7 +312,9 @@ describe('createHttp', () => {
     for (const f of [fileA, fileB]) {
       const p = join(cacheDir, f);
       const entry = JSON.parse(await readFile(p, 'utf8'));
-      await writeFile(p, JSON.stringify({ ...entry, time: Date.now() - 5000 }));
+      const old = Date.now() - 5000;
+      await writeFile(p, JSON.stringify({ ...entry, time: old }));
+      await utimes(p, new Date(old), new Date(old));
     }
     await writeFile(join(cacheDir, 'stale.tmp'), '');
     const fresh = createHttp({ credentials: [], concurrency: 1, cacheDir, ttlMs: 1000 });
@@ -240,6 +325,27 @@ describe('createHttp', () => {
     expect(left).toContain(fileA);
     expect(left).toContain('stale.tmp');
     expect(left).not.toContain(fileB);
+  });
+
+  it('only prunes expired cache entries and their temporary files', async () => {
+    const tmp = `${cacheName('x')}.123456abcdef.tmp`;
+    const unrelated = ['project.json', 'notes.tmp'];
+    for (const name of [tmp, ...unrelated]) {
+      const file = join(dir, name);
+      await writeFile(file, '{}');
+      await utimes(file, 1, 1);
+    }
+    await createHttp({ credentials: [], concurrency: 1, cacheDir: dir }).close();
+    expect((await readdir(dir)).sort()).toEqual(unrelated.sort());
+  });
+
+  it('keeps pruning when an entry cannot be removed', async () => {
+    const entry = (i: number) => `${String(i).padStart(64, '0')}.json`;
+    await mkdir(join(dir, entry(0)));
+    for (let i = 1; i <= 200; i++) await writeFile(join(dir, entry(i)), '{}');
+    for (let i = 0; i <= 200; i++) await utimes(join(dir, entry(i)), 1, 1);
+    await createHttp({ credentials: [], concurrency: 1, cacheDir: dir }).close();
+    expect(await readdir(dir)).toEqual([entry(0)]);
   });
 
   it('leaves no temp files after writes', async () => {
@@ -269,10 +375,34 @@ describe('cache dir helpers', () => {
     expect(defaultCacheDir()).toBe(join('/xdg', 'jvm-upgrade'));
   });
 
+  it('clearCache preserves unrelated files in a custom cache directory', async () => {
+    const cacheDir = join(dir, 'shared');
+    await mkdir(cacheDir);
+    await writeFile(join(cacheDir, 'settings.json'), '{}');
+    await writeFile(join(cacheDir, cacheName('entry')), '{}');
+    await clearCache(cacheDir);
+    expect(await readdir(cacheDir)).toEqual(['settings.json']);
+  });
+
+  it('clearCache empties a cache directory that is a link', async () => {
+    const target = join(dir, 'target');
+    const link = join(dir, 'link');
+    await mkdir(target);
+    await symlink(target, link, 'junction');
+    await writeFile(join(link, cacheName('entry')), '{}');
+    await clearCache(link);
+    expect(await readdir(target)).toEqual([]);
+  });
+
+  it('clearCache reports entries it cannot remove', async () => {
+    await mkdir(join(dir, cacheName('entry')));
+    await expect(clearCache(dir)).rejects.toThrow();
+  });
+
   it('clearCache removes the directory', async () => {
     const cacheDir = join(dir, 'cache');
     await mkdir(cacheDir);
-    await writeFile(join(cacheDir, 'a.json'), '{}');
+    await writeFile(join(cacheDir, cacheName('entry')), '{}');
     await clearCache(cacheDir);
     await expect(readdir(cacheDir)).rejects.toThrow();
   });

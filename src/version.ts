@@ -20,6 +20,7 @@ function compareNumeric(a: string, b: string): number {
 }
 
 function compareParts(a: string, b: string): number {
+  if (a === b) return 0;
   const an = isNum(a);
   const bn = isNum(b);
   if (an && bn) return compareNumeric(a, b);
@@ -31,8 +32,10 @@ function compareParts(a: string, b: string): number {
 }
 
 export function compareVersions(a: string, b: string): number {
-  const pa = tokenize(a);
-  const pb = tokenize(b);
+  return compareTokens(tokenize(a), tokenize(b));
+}
+
+function compareTokens(pa: string[], pb: string[]): number {
   for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
     const c = compareParts(pa[i]!, pb[i]!);
     if (c !== 0) return Math.sign(c);
@@ -68,12 +71,11 @@ export function isSameLine(current: string, candidate: string): boolean {
 }
 
 export function upgradeLevel(from: string, to: string): Target | undefined {
-  if (compareVersions(to, from) <= 0) return undefined;
   const f = tokenize(from);
   const t = tokenize(to);
-  const part = (p: string[], i: number) => p[i] ?? '0';
-  if (compareParts(part(f, 0), part(t, 0)) !== 0) return 'major';
-  if (compareParts(part(f, 1), part(t, 1)) !== 0) return 'minor';
+  if (compareTokens(t, f) <= 0) return undefined;
+  if (compareParts(f[0] ?? '0', t[0] ?? '0') !== 0) return 'major';
+  if (compareParts(f[1] ?? '0', t[1] ?? '0') !== 0) return 'minor';
   return 'patch';
 }
 
