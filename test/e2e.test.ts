@@ -20,6 +20,11 @@ let dir: string;
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = req.url ?? '';
+    if (url.startsWith('/broken/')) {
+      res.statusCode = 403;
+      res.end();
+      return;
+    }
     const meta = /^\/(.+)\/maven-metadata\.xml$/.exec(url);
     if (meta && VERSIONS[meta[1]!]) {
       const versions = VERSIONS[meta[1]!]!.map((v) => `<version>${v}</version>`).join('');
@@ -100,5 +105,21 @@ describe('jvm-upgrade end to end', () => {
     out = '';
     await run('--format', 'json', '--exclude', 'com.example:lib');
     expect(json().map((r) => r.name)).not.toContain('com.example:lib');
+  });
+
+  it('fails with --error-on-outdated when a dependency could not be checked', async () => {
+    const broken = `${repo}broken/`;
+    await rm(join(dir, 'gradle'), { recursive: true });
+    await writeFile(join(dir, 'build.gradle.kts'), 'dependencies { implementation("com.example:lib:2.0.0") }');
+    await mkdir(join(dir, 'other'));
+    await writeFile(join(dir, 'other', 'settings.gradle.kts'), `dependencyResolutionManagement { repositories { maven("${broken}") } }`);
+    await writeFile(join(dir, 'other', 'build.gradle.kts'), 'dependencies { implementation("com.example:private:1.0.0") }');
+    expect(await run('--error-on-outdated')).toBe(4);
+    expect(out).toContain('1 of 2 dependencies are up to date');
+    expect(await run()).toBe(0);
+    // A repository that fails does not matter when another one knows the dependency.
+    await rm(join(dir, 'other'), { recursive: true });
+    await writeFile(join(dir, 'extra.gradle.kts'), 'dependencies { implementation("com.example:core:3.2.0") }');
+    expect(await run('--error-on-outdated', '--repo', broken)).toBe(0);
   });
 });

@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import { parseArgs, styleText } from 'node:util';
-import { applyEdits, EditConflictError, type Edit } from './apply.js';
+import { applyEdits, EditConflictError, EncodingError } from './apply.js';
 import { getChangelog } from './changelog.js';
 import { ConfigError, loadCredentials, loadUserConfig, projectConfigResolver, splitPatterns } from './config.js';
 import { changelogUrl, formatChangelog, formatChangelogHeader, formatChangelogLinks, renderTable, toJson } from './format.js';
 import { clearCache, createHttp, defaultCacheDir } from './http.js';
+import { planEdits } from './plan.js';
 import { createProgress } from './progress.js';
 import { buildRows, type Choice, type Row } from './rows.js';
 import { scanProject } from './scan/index.js';
@@ -190,18 +191,27 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
 
     const outdated = rows.filter((r) => r.choices.length);
     const selectable = outdated.filter((r) => r.selected !== undefined);
-    const failed = rows.filter((r) => !r.choices.length && r.errors.length);
-    const failedAll = rows.length > 0 && failed.length === rows.length;
-    const visible = flags.verbose ? rows : [...outdated, ...failed];
+    const unchecked = rows.filter((r) => r.unchecked);
+    const failedAll = rows.length > 0 && unchecked.length === rows.length;
+    const visible = flags.verbose ? rows : [...outdated, ...rows.filter((r) => !r.choices.length && r.errors.length)];
 
     if (json) {
       process.stdout.write(`${JSON.stringify(toJson(visible, root), null, 2)}\n`);
     } else if (!flags.interactive) {
       if (visible.length) say(renderTable(visible, root));
-      if (!outdated.length) say(styleText('green', `All ${rows.length - failed.length} dependencies are up to date.`));
+      const upToDate = rows.length - unchecked.length;
+      if (!outdated.length && upToDate) {
+        const count = unchecked.length ? `${upToDate} of ${rows.length}` : `All ${upToDate}`;
+        say(styleText('green', `${count} dependencies are up to date.`));
+      }
     }
     if (failedAll) return EXIT.network;
-    if (!outdated.length) return EXIT.ok;
+    const checkResult = () => {
+      if (!flags['error-on-outdated']) return EXIT.ok;
+      if (selectable.length) return EXIT.outdated;
+      return unchecked.length ? EXIT.network : EXIT.ok;
+    };
+    if (!outdated.length) return checkResult();
 
     let chosen: Map<Row, Choice>;
     if (flags.interactive) {
@@ -228,11 +238,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         say('Nothing to upgrade.');
         return EXIT.ok;
       }
-      const edits: Edit[] = writable.map(([row, choice]) => ({ location: row.location!, from: row.current, to: choice.version }));
+      const edits = await planEdits(http, writable).catch((e: Error) => fail(EXIT.network, `${e.message}\nNothing was written.`));
       try {
         await applyEdits(edits);
       } catch (e) {
         if (e instanceof EditConflictError) fail(EXIT.conflict, e.message);
+        if (e instanceof EncodingError) fail(EXIT.parse, e.message);
         throw e;
       }
       for (const [row, choice] of writable) say(`${styleText('green', '✔')} ${row.name} ${row.current} → ${choice.version}`);
@@ -244,7 +255,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const target = rootOptions.target;
       say(styleText('gray', `\nRun ${styleText('cyan', 'jvm-upgrade -u')} to apply the underlined versions (target: ${target}), or ${styleText('cyan', 'jvm-upgrade -i')} to pick.`));
     }
-    return flags['error-on-outdated'] && selectable.length ? EXIT.outdated : EXIT.ok;
+    return checkResult();
   } finally {
     await http.close();
   }

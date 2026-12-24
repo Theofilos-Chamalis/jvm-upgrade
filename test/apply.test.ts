@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { applyEdits, EditConflictError } from '../src/apply.js';
+import { applyEdits, EditConflictError, EncodingError } from '../src/apply.js';
 
 let dir: string;
 beforeEach(async () => {
@@ -47,6 +47,19 @@ describe('applyEdits', () => {
     ).rejects.toBeInstanceOf(EditConflictError);
     expect(await readFile(a, 'utf8')).toBe("implementation 'g:a:1.0'");
     expect((await readdir(dir)).sort()).toEqual(['a.gradle', 'b.gradle']);
+  });
+
+  it('refuses files that are not UTF-8 and keeps a byte order mark', async () => {
+    const latin1 = join(dir, 'gradle.properties');
+    const bytes = Buffer.from('a=caf\u00e9\nv=1.0\n', 'latin1');
+    await writeFile(latin1, bytes);
+    await expect(applyEdits([{ location: { file: latin1, start: 9, end: 12 }, from: '1.0', to: '1.1' }])).rejects.toBeInstanceOf(EncodingError);
+    expect(await readFile(latin1)).toEqual(bytes);
+
+    const bom = join(dir, 'bom.properties');
+    await writeFile(bom, '\ufeffv=1.0');
+    await applyEdits([{ location: { file: bom, start: 3, end: 6 }, from: '1.0', to: '1.1' }]);
+    expect(await readFile(bom, 'utf8')).toBe('\ufeffv=1.1');
   });
 
   it('rejects two different versions for one location', async () => {

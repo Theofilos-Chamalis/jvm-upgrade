@@ -9,6 +9,7 @@ export interface Edit {
 }
 
 export class EditConflictError extends Error {}
+export class EncodingError extends Error {}
 
 /** Rewrites only the version literals. Every file is checked first, then written atomically. */
 export async function applyEdits(edits: Edit[]): Promise<void> {
@@ -21,9 +22,18 @@ export async function applyEdits(edits: Edit[]): Promise<void> {
 
   const outputs: { file: string; content: string }[] = [];
   for (const [file, list] of byFile) {
-    outputs.push({ file, content: rewrite(file, await readFile(file, 'utf8'), list) });
+    outputs.push({ file, content: rewrite(file, decode(file, await readFile(file)), list) });
   }
   for (const out of outputs) await writeAtomic(out.file, out.content);
+}
+
+/** Reading other encodings as UTF-8 loses characters, and writing the file back would make that permanent. */
+function decode(file: string, bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new EncodingError(`${file}: not valid UTF-8, so nothing was written. Convert the file to UTF-8 first.`);
+  }
 }
 
 function rewrite(file: string, content: string, edits: Edit[]): string {

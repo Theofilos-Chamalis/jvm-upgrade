@@ -12,6 +12,7 @@ const row = (over: Partial<Row> = {}): Row => ({
   selected: 2,
   repoOf: new Map(),
   errors: [],
+  unchecked: false,
   ...over,
 });
 
