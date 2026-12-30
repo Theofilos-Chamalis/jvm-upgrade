@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.2]
+
+### Fixed
+- JitPack often answers 401 instead of 404 for a library it does not know. This is no longer shown as an error when another repository has the library, and `com.github.*` libraries now fall back to GitHub tags in this case too.
+
 ## [0.4.1]
 
 ### Changed

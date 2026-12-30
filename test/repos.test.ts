@@ -121,6 +121,45 @@ describe('fetchVersions', () => {
     expect(r.repoOf.get('1.2.0')).toBe('https://jitpack.io/');
   });
 
+  describe('when JitPack answers 401 for a library it does not know', () => {
+    const JITPACK = 'https://jitpack.io/';
+    const unauthorized: HttpResponse = { status: 401, headers: {}, body: '' };
+
+    it('ignores it when another repository has the library', async () => {
+      for (const jitpack of [JITPACK, 'https://www.jitpack.io/']) {
+        const http = fakeHttp({ [`${A}${path}`]: ok(meta('1.0')), [`${jitpack}${path}`]: unauthorized });
+        const r = await fetchVersions(http, { ...dep, repositories: [A, jitpack] });
+        expect(r.versions).toEqual(['1.0']);
+        expect(r.errors).toEqual([]);
+      }
+    });
+
+    it('reports it when no repository has the library', async () => {
+      const http = fakeHttp({ [`${JITPACK}${path}`]: unauthorized });
+      const r = await fetchVersions(http, { ...dep, repositories: [A, JITPACK] });
+      expect(r.versions).toEqual([]);
+      expect(r.errors).toHaveLength(1);
+      expect(r.errors[0]).toContain('401');
+    });
+
+    it('falls back to GitHub tags', async () => {
+      const http = fakeHttp({
+        [`${JITPACK}com/github/user/proj/maven-metadata.xml`]: unauthorized,
+        'https://api.github.com/repos/user/proj/tags?per_page=100': ok(JSON.stringify([{ name: 'v1.2.0' }])),
+      });
+      const r = await fetchVersions(http, { group: 'com.github.user', artifact: 'proj', kind: 'library', repositories: [JITPACK] });
+      expect(r.versions).toEqual(['1.2.0']);
+      expect(r.errors).toEqual([]);
+    });
+
+    it('still reports a 401 from other repositories', async () => {
+      const http = fakeHttp({ [`${A}${path}`]: ok(meta('1.0')), [`${B}${path}`]: unauthorized });
+      const r = await fetchVersions(http, dep);
+      expect(r.versions).toEqual(['1.0']);
+      expect(r.errors).toHaveLength(1);
+    });
+  });
+
   it('reports an HTML 200 page as an error, not as zero versions', async () => {
     const http = fakeHttp({ [`${A}${path}`]: ok('<!doctype html><html><body>Sign in</body></html>') });
     const r = await fetchVersions(http, { ...dep, repositories: [A] });

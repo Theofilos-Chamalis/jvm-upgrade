@@ -107,6 +107,9 @@ function loadGoogleGroups(http: Http): Promise<Set<string> | undefined> {
   return p;
 }
 
+/** JitPack answers 401, not 404, for coordinates it cannot match to a public Git repository. */
+class JitpackUnknownError extends Error {}
+
 async function versionsFromRepo(http: Http, dep: DepRef, repo: string): Promise<string[]> {
   const url = `${repo}${artifactPath(dep.group, dep.artifact)}/maven-metadata.xml`;
   const res = await http.get(url);
@@ -115,13 +118,18 @@ async function versionsFromRepo(http: Http, dep: DepRef, repo: string): Promise<
     if (!res.body.includes('<metadata')) throw new Error(`${url}: not a maven-metadata.xml response`);
     return parseMetadata(res.body);
   }
-  if (res.status === 404) {
+  const jitpack = repo.includes('jitpack.io');
+  const unknownToJitpack = jitpack && res.status === 401;
+  if (res.status === 404 || unknownToJitpack) {
     // JitPack: com.github.Owner:Repo, or com.github.Owner.Repo:Module for multi-module builds.
     const [, , owner, ghRepo = dep.artifact] = dep.group.split('.');
-    if (repo.includes('jitpack.io') && dep.group.startsWith('com.github.') && owner) {
-      return fetchGithubTags(http, owner, ghRepo);
-    }
-    return [];
+    const tags =
+      jitpack && dep.group.startsWith('com.github.') && owner
+        ? await fetchGithubTags(http, owner, ghRepo)
+        : [];
+    // It can also be a private repository, so an empty result is still reported.
+    if (unknownToJitpack && !tags.length) throw new JitpackUnknownError(`${url}: HTTP 401 (unknown or private)`);
+    return tags;
   }
   throw new Error(`${url}: HTTP ${res.status}`);
 }
@@ -139,7 +147,7 @@ export async function fetchVersions(http: Http, dep: DepRef): Promise<VersionsRe
     try {
       return { repo, versions: await versionsFromRepo(http, dep, repo) };
     } catch (err) {
-      return { repo, versions: [], error: `${repo}: ${errorText(err)}` };
+      return { repo, versions: [], error: `${repo}: ${errorText(err)}`, unknown: err instanceof JitpackUnknownError };
     }
   };
 
@@ -153,10 +161,12 @@ export async function fetchVersions(http: Http, dep: DepRef): Promise<VersionsRe
   const skipped = results.indexOf(undefined);
   if (skipped !== -1 && !results.some((r) => r?.versions.length)) results[skipped] = await lookup(GOOGLE);
 
+  const found = results.some((r) => r?.versions.length);
   const errors: string[] = [];
   for (const result of results) {
     if (!result) continue;
-    if (result.error) errors.push(result.error);
+    // Another repository has the library, so JitPack not knowing it is no problem.
+    if (result.error && !(result.unknown && found)) errors.push(result.error);
     for (const v of result.versions) if (!repoOf.has(v)) repoOf.set(v, result.repo);
   }
   return { versions: [...repoOf.keys()], repoOf, errors };
